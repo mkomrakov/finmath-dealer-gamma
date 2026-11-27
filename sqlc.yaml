@@ -1,0 +1,26 @@
+version: "2"
+plugins:
+  - name: python
+    wasm:
+      url: https://github.com/rayakame/sqlc-gen-better-python/releases/download/v0.9.0/sqlc-gen-better-python.wasm
+      sha256: d1787aa32e61f2e73c81a4f93b3e5a9beeec918952cff3183fb96313057f58a8
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries
+    strict_function_checks: true
+    codegen:
+      - out: db
+        plugin: python
+        options:
+          package: db
+          emit_init_file: true
+          sql_driver: sqlite3
+          model_type: dataclass
+          emit_exact_table_names: true
+          omit_unused_models: true
+          overrides:
+            # sqlc's SQLite engine types `avg(x) / 100.0` in a view as an integer.
+            - column: period_summary.mean_treasury_3m_annual_rate
+              py_type:
+                type: float

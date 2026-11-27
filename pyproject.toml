@@ -1,0 +1,16 @@
+[project]
+name = "finmath-dealer-gamma"
+version = "0.1.0"
+description = "Agent-based model of dealer gamma hedging and market stability."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+notebook = [
+    "jupyterlab>=4.6.6",
+    "matplotlib>=3.11.2",
+]

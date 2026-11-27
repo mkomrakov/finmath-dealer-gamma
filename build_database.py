@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Build the SQLite database for the dealer gamma project"""
+
+import argparse
+from collections import Counter, deque
+from contextlib import closing
+import csv
+from datetime import date
+from hashlib import sha256
+import io
+import math
+from pathlib import Path
+import sqlite3
+from statistics import correlation, stdev
+from tempfile import TemporaryDirectory
+
+from db import build as queries
+
+
+ROOT = Path(__file__).resolve().parent
+SPY_URL = "https://finance.yahoo.com/quote/SPY/history/"
+FRED_URL = "https://fred.stlouisfed.org/series/DGS3MO"
+FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO&cosd=2018-01-01&coed=2024-12-31"
+PERIODS = (
+    ("calibration", "2018-01-01", "2022-12-31"),
+    ("validation", "2023-01-01", "2024-12-31"),
+)
+SPY_SESSIONS = {2018: 251, 2019: 252, 2020: 253, 2021: 252, 2022: 251, 2023: 250, 2024: 252}
+TRADING_DAYS_PER_YEAR = 252
+VOLATILITY_WINDOW = 20
+
+
+def read_series(path, date_column, value_column, *, allow_missing=False):
+    raw_csv = path.read_bytes()
+    rows = csv.DictReader(io.StringIO(raw_csv.decode("utf-8-sig"), newline=""))
+    if not {date_column, value_column}.issubset(rows.fieldnames or ()):
+        raise ValueError(f"{path}: expected columns {date_column} and {value_column}.")
+
+    observations = {}
+    for row in rows:
+        try:
+            day = date.fromisoformat(row[date_column])
+            if row[date_column] != day.isoformat():
+                raise ValueError("Use YYYY-MM-DD dates.")
+            if not PERIODS[0][1] <= day.isoformat() <= PERIODS[-1][2]:
+                continue
+            if day in observations:
+                raise ValueError(f"Duplicate date {day}.")
+            if day.weekday() >= 5:
+                raise ValueError(f"Weekend observation on {day}.")
+
+            value = row[value_column].strip()
+            if allow_missing and value in {"", "."}:
+                observations[day] = None
+                continue
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError("Use finite numbers.")
+            if not allow_missing and number <= 0:
+                raise ValueError("Use positive adjusted closing prices.")
+            observations[day] = number
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise ValueError(f"{path}, line {rows.line_num}: {exc}") from exc
+
+    if not observations:
+        raise ValueError(f"{path}: no observations in the study period.")
+    return sorted(observations.items()), sha256(raw_csv).hexdigest()
+
+
+def spy_metrics(observations):
+    counts = Counter(day.year for day, _ in observations)
+    if counts != SPY_SESSIONS:
+        raise ValueError(f"SPY session counts are {dict(counts)}. Expected {SPY_SESSIONS}.")
+
+    annualization_factor = math.sqrt(TRADING_DAYS_PER_YEAR)
+    daily = []
+    window = deque(maxlen=VOLATILITY_WINDOW)
+    previous = None
+    for day, price in observations:
+        log_return = None
+        volatility = None
+        if previous is not None:
+            log_return = math.log(price) - math.log(previous)
+            window.append(log_return)
+            if len(window) == VOLATILITY_WINDOW:
+                volatility = stdev(window) * annualization_factor
+        daily.append((day.isoformat(), price, log_return, volatility))
+        previous = price
+
+    summaries = []
+    for period, start, end in PERIODS:
+        days = [row for row in daily if start <= row[0] <= end]
+        returns = [row[2] for row in days if row[2] is not None]
+        absolute_returns = [abs(value) for value in returns]
+        summaries.append((
+            period,
+            len(days),
+            len(returns),
+            stdev(returns) * annualization_factor,
+            correlation(absolute_returns[:-1], absolute_returns[1:]),
+        ))
+    return daily, summaries
+
+
+def build_database(spy_csv, spy_input_url, output, *, summary_only):
+    prices, spy_hash = read_series(spy_csv, "Date", "Adj Close")
+    yields, fred_hash = read_series(
+        ROOT / "data" / "treasury_3m.csv", "observation_date", "DGS3MO", allow_missing=True
+    )
+    daily, summaries = spy_metrics(prices)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temp_dir:
+        temp_database = Path(temp_dir) / "calibration.sqlite3"
+        with closing(sqlite3.connect(temp_database)) as db:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+            with db:
+                for period, start, end in PERIODS:
+                    queries.insert_study_period(db, period=period, start_date=start, end_date=end)
+                queries.insert_data_source(
+                    db, series="SPY", provider_url=SPY_URL, input_url=spy_input_url, input_sha256=spy_hash
+                )
+                queries.insert_data_source(
+                    db, series="DGS3MO", provider_url=FRED_URL, input_url=FRED_CSV, input_sha256=fred_hash
+                )
+                for day, value in yields:
+                    queries.insert_treasury3m(db, observation_date=day.isoformat(), annual_yield_pct=value)
+                for period, prices, returns, volatility, correlation_lag1 in summaries:
+                    queries.insert_spy_period_summary(
+                        db,
+                        period=period,
+                        price_observations=prices,
+                        return_observations=returns,
+                        volatility_annualized=volatility,
+                        abs_return_lag1_correlation=correlation_lag1,
+                    )
+                if not summary_only:
+                    for trade_date, price, log_return, volatility in daily:
+                        queries.insert_spy_daily(
+                            db,
+                            trade_date=trade_date,
+                            adjusted_close_usd=price,
+                            log_return=log_return,
+                            volatility_20d_annualized=volatility,
+                        )
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("Database integrity check failed.")
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise ValueError("Database foreign key check failed.")
+        temp_database.replace(output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--spy-csv", required=True, type=Path, help="CSV path with Date and Adj Close columns.")
+    parser.add_argument("--spy-input-url", default=SPY_URL, help="Source URL for the SPY input file.")
+    parser.add_argument("--output", type=Path, default=ROOT / "data" / "local" / "calibration.sqlite3")
+    parser.add_argument("--summary-only", action="store_true", help="Store period statistics for SPY.")
+    args = parser.parse_args()
+    if not args.summary_only and args.output.resolve() == ROOT / "data" / "calibration.sqlite3":
+        parser.error("Use a local output path for the daily SPY database.")
+    try:
+        build_database(args.spy_csv, args.spy_input_url, args.output, summary_only=args.summary_only)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        parser.exit(1, f"Database build failed. {exc}\n")
+    print(f"Built {args.output}")
+
+
+if __name__ == "__main__":
+    main()

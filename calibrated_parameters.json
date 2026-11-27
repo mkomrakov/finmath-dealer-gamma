@@ -1,0 +1,40 @@
+{
+  "parameters": {
+    "fundamental_news_std_daily": 0.013,
+    "trend_order_limit": 0.875,
+    "fundamental_drift_daily": 0.00034825320290695055,
+    "risk_free_rate_annual": 0.013106799999999998,
+    "initial_volatility_annual": 0.21641544725835324
+  },
+  "calibration_period": {
+    "start": "2018-01-01",
+    "end": "2022-12-31",
+    "returns": 1258
+  },
+  "source_input_sha256": {
+    "SPY": "fc9bfeae3ad120f4535628aa17e4de697b24185ee1c010bb3f21934b680cbb6d",
+    "DGS3MO": "5ae76c9fd2121eb3287e2ec7a1f2527c74103e0a4e04a3da9b10d8d8b318e194"
+  },
+  "calibration_seeds": [
+    1100,
+    1101,
+    1102,
+    1103,
+    1104,
+    1105
+  ],
+  "burn_in_steps": 200,
+  "analysis_steps": 1200,
+  "candidates_evaluated": 72,
+  "historical_statistics": {
+    "annualized_volatility": 0.21641544725835324,
+    "abs_return_lag1_correlation": 0.383605908907829,
+    "excess_kurtosis": 11.186505755898343
+  },
+  "loss": 6.011801309922984e-06,
+  "mean_simulated_statistics": {
+    "annualized_volatility": 0.2159286445737688,
+    "abs_return_lag1_correlation": 0.38263017987257075,
+    "excess_kurtosis": -0.09785339604061132
+  }
+}
