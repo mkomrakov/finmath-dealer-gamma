@@ -1,4 +1,4 @@
-"""Simulate a market with fundamentalists, trend followers, and option dealers"""
+"""Simulate a market with constrained arbitrageurs, noise traders, and Leland dealers"""
 
 import argparse
 from collections import deque
@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import random
+from statistics import NormalDist
 
 
 ROOT = Path(__file__).resolve().parent
@@ -17,20 +18,30 @@ ANALYSIS_STEPS = 1_200
 TOTAL_STEPS = BURN_IN + ANALYSIS_STEPS
 INITIAL_SPOT = 100.0
 PRICE_IMPACT = 0.001
-FUNDAMENTAL_ORDER_LIMIT = 1.6
-FUNDAMENTAL_SCALES = tuple(0.055 + 0.070 * i / 39 for i in range(40))
-MOMENTUM_SCALES = tuple(0.004 + 0.008 * i / 19 for i in range(20))
+ARBITRAGE_SCALES = tuple(0.015 + 0.030 * i / 39 for i in range(40))
+ARBITRAGE_CAPITAL = 250.0
+ARBITRAGE_LEVERAGE = 1.0
+ARBITRAGE_SHORT_LIMIT = 1.5
+ARBITRAGE_RISK_BUDGET = 0.02
+RISK_WINDOW = 100
+RISK_TAIL = 0.025
+RISK_FLOOR = 0.005
+NORMAL_ES_FACTOR = NormalDist().pdf(NormalDist().inv_cdf(1 - RISK_TAIL)) / RISK_TAIL
+NOISE_TRADER_COUNT = 40
+NOISE_LOG_ACTIVITY_STD = 0.7
 DEALER_COUNT = 20
 OPTION_UNITS = 2.0
 OPTION_TERM = 30
 VOLATILITY_WINDOW = 20
 VOLATILITY_FLOOR = 0.05
+TRADE_COST = 0.001
 
 
 @dataclass(frozen=True, slots=True)
 class Parameters:
     fundamental_news_std_daily: float
-    trend_order_limit: float
+    noise_order_scale: float
+    noise_activity_persistence: float
     fundamental_drift_daily: float
     risk_free_rate_annual: float
     initial_volatility_annual: float
@@ -40,8 +51,8 @@ class Parameters:
             raise ValueError("Use finite model parameters.")
         if self.fundamental_news_std_daily <= 0 or self.initial_volatility_annual <= 0:
             raise ValueError("Use positive news and initial market volatility.")
-        if self.trend_order_limit < 0:
-            raise ValueError("Use a nonnegative trend order limit.")
+        if self.noise_order_scale <= 0 or not 0 <= self.noise_activity_persistence < 1:
+            raise ValueError("Use a positive noise order scale and activity persistence in [0, 1).")
 
 
 @dataclass(slots=True)
@@ -49,9 +60,11 @@ class Portfolio:
     shares: float = 0.0
     cash: float = 0.0
 
-    def trade(self, shares, price):
+    def trade(self, shares, price, fee_rate=0.0):
+        fee = fee_rate * price * abs(shares)
         self.shares += shares
-        self.cash -= shares * price
+        self.cash -= shares * price + fee
+        return fee
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,21 +76,23 @@ class MarketStep:
     annualized_volatility: float
     option_strike: float
     option_days_left: int
-    option_mark: float
+    option_bid: float
+    option_ask: float
     dealer_option_units: float
     dealer_gamma_at_signal: float
-    fundamental_order: float
-    trend_order: float
+    arbitrage_order: float
+    noise_order: float
     dealer_order: float
     shock_order: float
     liquidity_order: float
-    fundamental_shares: float
-    trend_shares: float
+    stock_trading_fees: float
+    arbitrage_shares: float
+    noise_shares: float
     dealer_shares: float
     liquidity_shares: float
     shock_trader_shares: float
-    fundamental_cash: float
-    trend_cash: float
+    arbitrage_cash: float
+    noise_cash: float
     dealer_cash: float
     liquidity_cash: float
     shock_trader_cash: float
@@ -98,6 +113,47 @@ def european_call(spot, strike, days_left, rate, volatility):
     return max(price, 0.0), delta, gamma
 
 
+def leland_volatilities(volatility):
+    """Return Leland-adjusted volatilities for the buyer and writer."""
+    sigma = max(volatility, VOLATILITY_FLOOR)
+    correction = math.sqrt(2 * TRADING_DAYS / math.pi) * (2 * TRADE_COST) / sigma
+    return sigma * math.sqrt(1 - correction), sigma * math.sqrt(1 + correction)
+
+
+def tail_mean(ordered_tail, mass):
+    """Average a sorted tail, with a fractional weight on its boundary observation."""
+    return (sum(ordered_tail[:-1]) + (mass - (len(ordered_tail) - 1)) * ordered_tail[-1]) / mass
+
+
+def stock_tail_risk(simple_returns, volatility):
+    """Estimate one-session long and short stock ES as fractions of notional."""
+    if len(simple_returns) < RISK_WINDOW:
+        estimate = max(RISK_FLOOR, NORMAL_ES_FACTOR * volatility / math.sqrt(TRADING_DAYS))
+        return estimate, estimate
+    ordered = sorted(simple_returns)
+    mass = len(ordered) * RISK_TAIL
+    count = math.ceil(mass)
+    long_risk = -tail_mean(ordered[:count], mass)
+    short_risk = tail_mean(ordered[-count:][::-1], mass)
+    return max(RISK_FLOOR, long_risk), max(RISK_FLOOR, short_risk)
+
+
+def arbitrage_orders(portfolios, gap, spot, long_risk, short_risk):
+    """Set convergence positions under the cost, capital, borrow, and ES limits."""
+    excess_gap = max(0.0, abs(gap) - 2 * TRADE_COST)
+    risk = long_risk if gap >= 0 else short_risk
+    capacity_per_dollar = min(ARBITRAGE_LEVERAGE, ARBITRAGE_RISK_BUDGET / risk) / spot
+    orders = []
+    for portfolio, scale in zip(portfolios, ARBITRAGE_SCALES):
+        equity = max(0.0, ARBITRAGE_CAPITAL + portfolio.cash + portfolio.shares * spot)
+        capacity = equity * capacity_per_dollar
+        if gap < 0:
+            capacity = min(capacity, ARBITRAGE_SHORT_LIMIT)
+        target = math.copysign(capacity * min(1.0, excess_gap / scale), gap)
+        orders.append(target - portfolio.shares)
+    return orders
+
+
 def simulate(parameters, *, seed, long_fraction=0.5, steps=TOTAL_STEPS,
              shock_step=None, sell_quantity=0.0):
     """Yield one market record per session, including the burn-in sessions."""
@@ -114,8 +170,8 @@ def simulate(parameters, *, seed, long_fraction=0.5, steps=TOTAL_STEPS,
         raise ValueError("Supply a shock step together with a positive sell quantity.")
 
     rng = random.Random(seed)
-    fundamentalists = [Portfolio() for _ in FUNDAMENTAL_SCALES]
-    trend_followers = [Portfolio() for _ in range(2 * len(MOMENTUM_SCALES))]
+    arbitrageurs = [Portfolio() for _ in ARBITRAGE_SCALES]
+    noise_traders = [Portfolio() for _ in range(NOISE_TRADER_COUNT)]
     dealer_positions = [OPTION_UNITS] * long_dealers + [-OPTION_UNITS] * (DEALER_COUNT - long_dealers)
     dealers = [Portfolio() for _ in dealer_positions]
     net_options = sum(dealer_positions)
@@ -125,64 +181,70 @@ def simulate(parameters, *, seed, long_fraction=0.5, steps=TOTAL_STEPS,
     log_spot = log_fundamental = math.log(INITIAL_SPOT)
     spot = strike = INITIAL_SPOT
     days_left = 0
-    hedge_shares_per_call = 0.0
-    fast_momentum = slow_momentum = 0.0
     volatility = parameters.initial_volatility_annual
     rate = parameters.risk_free_rate_annual
     returns = deque(maxlen=VOLATILITY_WINDOW)
+    simple_returns = deque(maxlen=RISK_WINDOW)
+    persistence = parameters.noise_activity_persistence
+    activity_innovation = math.sqrt(1 - persistence**2)
+    noise_activity = 0.0
 
     for step in range(1, steps + 1):
         log_fundamental += parameters.fundamental_drift_daily + rng.gauss(
             0.0, parameters.fundamental_news_std_daily
         )
-        if days_left == 0:
+        renew = days_left == 0
+        if renew:
             settlement = max(spot - strike, 0.0)
             strike = spot
             days_left = OPTION_TERM
-            premium, _, _ = european_call(spot, strike, days_left, rate, max(volatility, VOLATILITY_FLOOR))
-            # The liquidity account buys from shorts and writes the contracts for longs.
-            cash_per_call = settlement - premium
-            liquidity.cash -= net_options * cash_per_call
+        buyer_sigma, writer_sigma = leland_volatilities(volatility)
+        bid, buyer_delta, buyer_gamma = european_call(spot, strike, days_left, rate, buyer_sigma)
+        ask, writer_delta, writer_gamma = european_call(spot, strike, days_left, rate, writer_sigma)
+        if renew:
             for dealer, position in zip(dealers, dealer_positions):
-                dealer.cash += position * cash_per_call
+                option_cash = position * (settlement - (bid if position > 0 else ask))
+                dealer.cash += option_cash
+                liquidity.cash -= option_cash
+        dealer_orders = [-position * (buyer_delta if position > 0 else writer_delta) - dealer.shares
+                         for dealer, position in zip(dealers, dealer_positions)]
+        dealer_gamma = OPTION_UNITS * (long_dealers * buyer_gamma - (DEALER_COUNT - long_dealers) * writer_gamma)
 
-        _, delta, gamma = european_call(spot, strike, days_left, rate, max(volatility, VOLATILITY_FLOOR))
-        target_hedge = -delta
-        hedge_order_per_call = target_hedge - hedge_shares_per_call
-        hedge_shares_per_call = target_hedge
-
-        value_gap = log_fundamental - log_spot
-        fundamental_orders = [FUNDAMENTAL_ORDER_LIMIT * math.tanh(value_gap / scale)
-                              for scale in FUNDAMENTAL_SCALES]
-        trend_orders = [parameters.trend_order_limit * math.tanh(momentum / scale)**3
-                        for momentum in (fast_momentum, slow_momentum) for scale in MOMENTUM_SCALES]
-        fundamental_order = sum(fundamental_orders)
-        trend_order = sum(trend_orders)
-        dealer_order = net_options * hedge_order_per_call
+        long_risk, short_risk = stock_tail_risk(simple_returns, volatility)
+        convergence_orders = arbitrage_orders(arbitrageurs, log_fundamental - log_spot, spot, long_risk, short_risk)
+        noise_activity = persistence * noise_activity + activity_innovation * rng.gauss(0, 1)
+        noise_scale = parameters.noise_order_scale * math.exp(
+            NOISE_LOG_ACTIVITY_STD * noise_activity - NOISE_LOG_ACTIVITY_STD**2
+        )
+        common_noise = 0.8 * rng.gauss(0, 1)
+        noise_orders = [noise_scale * (common_noise + 0.6 * rng.gauss(0, 1)) for _ in noise_traders]
+        arbitrage_order = sum(convergence_orders)
+        noise_order = sum(noise_orders)
+        dealer_order = sum(dealer_orders)
         shock_order = -sell_quantity if step == shock_step else 0.0
-        imbalance = fundamental_order + trend_order + dealer_order + shock_order
+        imbalance = arbitrage_order + noise_order + dealer_order + shock_order
 
         log_return = PRICE_IMPACT * imbalance
         log_spot += log_return
         spot = math.exp(log_spot)
         liquidity.trade(-imbalance, spot)
-        shock_trader.trade(shock_order, spot)
-        for agent, order in zip(fundamentalists, fundamental_orders):
-            agent.trade(order, spot)
-        for agent, order in zip(trend_followers, trend_orders):
-            agent.trade(order, spot)
-        for dealer, position in zip(dealers, dealer_positions):
-            dealer.trade(position * hedge_order_per_call, spot)
+        fees = shock_trader.trade(shock_order, spot, TRADE_COST)
+        for portfolios, orders in ((arbitrageurs, convergence_orders), (noise_traders, noise_orders),
+                                   (dealers, dealer_orders)):
+            for agent, order in zip(portfolios, orders):
+                fees += agent.trade(order, spot, TRADE_COST)
+        liquidity.cash += fees
 
         returns.append(log_return)
+        simple_returns.append(math.expm1(log_return))
         if len(returns) == VOLATILITY_WINDOW:
             mean = sum(returns) / VOLATILITY_WINDOW
             variance = sum((value - mean)**2 for value in returns) / (VOLATILITY_WINDOW - 1)
             volatility = math.sqrt(TRADING_DAYS * variance)
-        fast_momentum += 0.4 * (log_return - fast_momentum)
-        slow_momentum += 0.15 * (log_return - slow_momentum)
         days_left -= 1
-        option_mark, _, _ = european_call(spot, strike, days_left, rate, max(volatility, VOLATILITY_FLOOR))
+        buyer_sigma, writer_sigma = leland_volatilities(volatility)
+        option_bid, _, _ = european_call(spot, strike, days_left, rate, buyer_sigma)
+        option_ask, _, _ = european_call(spot, strike, days_left, rate, writer_sigma)
 
         yield MarketStep(
             step=step,
@@ -192,21 +254,23 @@ def simulate(parameters, *, seed, long_fraction=0.5, steps=TOTAL_STEPS,
             annualized_volatility=volatility,
             option_strike=strike,
             option_days_left=days_left,
-            option_mark=option_mark,
+            option_bid=option_bid,
+            option_ask=option_ask,
             dealer_option_units=net_options,
-            dealer_gamma_at_signal=net_options * gamma,
-            fundamental_order=fundamental_order,
-            trend_order=trend_order,
+            dealer_gamma_at_signal=dealer_gamma,
+            arbitrage_order=arbitrage_order,
+            noise_order=noise_order,
             dealer_order=dealer_order,
             shock_order=shock_order,
             liquidity_order=-imbalance,
-            fundamental_shares=sum(agent.shares for agent in fundamentalists),
-            trend_shares=sum(agent.shares for agent in trend_followers),
+            stock_trading_fees=fees,
+            arbitrage_shares=sum(agent.shares for agent in arbitrageurs),
+            noise_shares=sum(agent.shares for agent in noise_traders),
             dealer_shares=sum(dealer.shares for dealer in dealers),
             liquidity_shares=liquidity.shares,
             shock_trader_shares=shock_trader.shares,
-            fundamental_cash=sum(agent.cash for agent in fundamentalists),
-            trend_cash=sum(agent.cash for agent in trend_followers),
+            arbitrage_cash=sum(agent.cash for agent in arbitrageurs),
+            noise_cash=sum(agent.cash for agent in noise_traders),
             dealer_cash=sum(dealer.cash for dealer in dealers),
             liquidity_cash=liquidity.cash,
             shock_trader_cash=shock_trader.cash,
@@ -214,7 +278,10 @@ def simulate(parameters, *, seed, long_fraction=0.5, steps=TOTAL_STEPS,
 
 
 def load_parameters(path):
-    return Parameters(**json.loads(path.read_text(encoding="utf-8"))["parameters"])
+    values = json.loads(path.read_text(encoding="utf-8"))["parameters"]
+    if "trend_order_limit" in values:
+        raise ValueError("These parameters belong to the previous model. Refit with calibrate_model.py fit.")
+    return Parameters(**values)
 
 
 def main():

@@ -1,10 +1,10 @@
 # When Hedging Becomes the Problem: Dealer Gamma and Market Stability
 
-This Financial Mathematics project at HSE University uses an agent-based model to study how dealers' delta hedging affects market volatility as dealer gamma changes. The repository includes market data for calibration.
+This HSE University Financial Mathematics project studies how option dealers' delta hedges affect volatility as dealer gamma changes. The model has Leland option dealers, arbitrageurs who trade under position limits, and noise traders. The repository includes market data for calibration. [Model description](MODEL.md)
 
 ## Run with Task
 
-Install [Task](https://taskfile.dev/docs/installation) and [uv](https://docs.astral.sh/uv/). Run these commands from the repository root.
+Install [Task](https://taskfile.dev/docs/installation) and [uv](https://docs.astral.sh/uv/). Run the commands from the repository root.
 
 ```sh
 task --list
@@ -14,9 +14,9 @@ task run:shock
 task test
 ```
 
-`task run` writes the baseline CSV. `task run:shock` uses short gamma and adds a sale of 25 shares at session 601. Both write to `data/local/model/` by default.
+`task run` saves the baseline simulation as a CSV. `task run:shock` runs a short-gamma book and adds a sale of 25 shares in session 601. Both save their output to `data/local/model/` by default.
 
-Download the SPY CSV as shown in [Build the daily database](#build-the-daily-database) before you run `task db:build`. The fit and validation tasks write JSON files to `data/local/model/`.
+Download the SPY CSV as shown in [Build the daily database](#build-the-daily-database) before running `task db:build`. The fit and validation tasks save JSON files to `data/local/model/`.
 
 ```sh
 task db:build
@@ -25,11 +25,11 @@ task run:validate -- --parameters data/local/model/calibrated_parameters.json
 task run:notebook
 ```
 
-Use `DATABASE=path/to/file.sqlite3` to select a different database for the build, fit, or validation. To build from a different SPY CSV, set `SPY_CSV` to its path and `SPY_INPUT_URL` to its source URL. `task run:notebook` opens the study in JupyterLab.
+Use `DATABASE=path/to/file.sqlite3` to choose another database for the build, fit, or validation. To use another SPY CSV, set `SPY_CSV` to its path and `SPY_INPUT_URL` to its source URL. `task run:notebook` opens the notebook in JupyterLab.
 
 ## Open the calibration database
 
-The SQLite snapshot at `data/calibration.sqlite3` contains DGS3MO yields and summary statistics for SPY. Query it with the SQLite command line.
+The SQLite snapshot at `data/calibration.sqlite3` contains DGS3MO yields and SPY summary statistics. Query it with the SQLite command line.
 
 ```sh
 sqlite3 -readonly -header -column data/calibration.sqlite3 \
@@ -45,9 +45,9 @@ Keep daily SPY prices and returns in your local database. See the [Yahoo Terms o
 
 ## Build the daily database
 
-The project uses [uv](https://docs.astral.sh/uv/) and Python 3.14, and needs only the standard library. Run `uv sync` once to create the environment. uv installs Python 3.14 if it is missing.
+The command-line scripts use the Python 3.14 standard library. Run `uv sync` to create the environment. uv installs Python 3.14 if needed. [uv documentation](https://docs.astral.sh/uv/)
 
-A daily SPY CSV needs a `Date` column with ISO dates and an `Adj Close` column with closing prices adjusted for cash dividends and splits. This example downloads the archived Yahoo Finance CSV used to build the snapshot.
+Use a `Date` column with ISO dates and an `Adj Close` column with prices adjusted for cash dividends and splits. The example downloads the Yahoo Finance CSV used for the snapshot.
 
 ```sh
 mkdir -p data/local
@@ -58,33 +58,33 @@ sqlite3 -readonly -header -column data/local/calibration.sqlite3 \
   'SELECT * FROM market_daily ORDER BY trade_date DESC LIMIT 5;'
 ```
 
-The script reads Treasury yields from `data/treasury_3m.csv`. It replaces the output file after the database passes its integrity checks. To rebuild the repository snapshot, add `--summary-only --output data/calibration.sqlite3` to the build command. Git ignores `data/local/`.
+The script reads Treasury yields from `data/treasury_3m.csv`. It replaces the output file after the database passes its integrity checks. Add `--summary-only --output data/calibration.sqlite3` to rebuild the repository snapshot. Git ignores `data/local/`.
 
 ## Run the fitted model
 
-Each run lasts 1,400 sessions, including 200 for burn-in. This example uses the saved parameters and sets the long fraction to `0.5`, so ten dealers hold long positions and ten hold short positions. See [the model description](MODEL.md).
+A run lasts 1,400 sessions, including 200 for burn-in. This example uses the saved parameters. With a long fraction of `0.5`, ten dealers are long and ten are short. The call quantities offset. Dealers on the two sides can still send different orders because they use different Leland volatilities.
 
 ```sh
 uv run market_model.py --seed 4200 --long-fraction 0.5 \
   --output data/local/model/baseline.csv
 ```
 
-The CSV records prices, volatility, option marks, and order quantities for each session. It also records the cash and shares held by each group. Select `in_analysis = 1` to skip the burn-in period. For a sale of 25 shares at session 601, add `--shock-step 601 --sell-quantity 25`.
+Each CSV row gives prices, volatility, the option bid and ask, stock trading fees, and each group's orders, cash, and shares. Select `in_analysis = 1` to skip burn-in. Add `--shock-step 601 --sell-quantity 25` to sell 25 shares in session 601.
 
 ## Fit and validate the model locally
 
-Build the daily SQLite database first. Fit the model on data from 2018 through 2022, then validate the fitted parameters against data from 2023 through 2024.
+Build the daily SQLite database first. Fit on data from 2018 through 2022 and validate on data from 2023 through 2024.
 
 ```sh
 uv run calibrate_model.py fit --output data/local/model/calibrated_parameters.json
 uv run calibrate_model.py validate --parameters data/local/model/calibrated_parameters.json
 ```
 
-Validation writes `data/local/model/validation.json`. To run the simulator with a new fit, pass the parameter file to `market_model.py --parameters`.
+Validation saves `data/local/model/validation.json`. To simulate with a new fit, pass the fitted parameter file to `market_model.py --parameters`.
 
 ## Read the research notebook
 
-`research.ipynb` walks through the whole study in one place: data collection, preprocessing, exploratory analysis, the model, calibration, validation, and the dealer gamma experiment. It repeats the code of the three scripts and checks that its fit matches `calibrated_parameters.json`. The notebook downloads the archived SPY CSV to `data/local/` if it is missing and builds `data/local/calibration.sqlite3`. Jupyter and matplotlib are in the `notebook` dependency group.
+`research.ipynb` loads and prepares the data, explores returns, fits and validates the model, and runs the dealer gamma experiment. It uses the same simulation and fitting code as the command line and checks the fit against `calibrated_parameters.json`. If the archived SPY CSV is missing, the notebook downloads it to `data/local/`. It builds `data/local/calibration.sqlite3`. The `notebook` dependency group includes Jupyter and matplotlib.
 
 ```sh
 uv sync --group notebook
@@ -93,9 +93,9 @@ uv run --group notebook jupyter lab research.ipynb
 
 ## Change the database queries
 
-The scripts reach SQLite through typed functions in `db/`. [sqlc](https://sqlc.dev) generates them from `schema.sql` and the queries in `queries/` with the [sqlc-gen-better-python](https://github.com/rayakame/sqlc-gen-better-python) plugin. Each query binds its arguments as parameters. sqlc checks every query against the schema when it generates the code.
+The scripts query SQLite through typed functions in `db/`. [sqlc](https://sqlc.dev) checks the queries in `queries/` against `schema.sql` and generates the Python functions with the [sqlc-gen-better-python](https://github.com/rayakame/sqlc-gen-better-python) plugin. Each query binds its arguments as parameters.
 
-After you edit the schema or a query, regenerate the package and commit the result. Do not edit `db/` by hand. To check that `db/` matches the SQL, run `sqlc diff`.
+After you edit the schema or a query, regenerate and commit the package. Make changes to `db/` through the generator. Run `sqlc diff` to check `db/` against the SQL.
 
 ```sh
 sqlc generate
@@ -107,19 +107,19 @@ sqlc generate
 | --- | --- |
 | `data_source` | Provider URLs, input URLs and SHA-256 checksums of the input files. |
 | `study_period` | Inclusive calendar dates for calibration and validation. |
-| `treasury_3m` | Daily annual yield in percent. Source entries without a value are SQL `NULL`. |
+| `treasury_3m` | Daily annual yield in percent. Missing source values appear as SQL `NULL`. |
 | `spy_daily` | SPY adjusted close in USD, daily log return and annualized 20-session volatility. The local build fills this table. |
 | `spy_period_summary` | SPY session count, return count, annualized volatility and lag-1 correlation of absolute returns for each period. |
 | `market_daily` | One row per SPY session, with the Treasury yield as a decimal rate when available for the same date. |
-| `period_summary` | SPY statistics for each period and the mean of all available DGS3MO yields in that period. The mean is a decimal rate. |
+| `period_summary` | SPY statistics for each period and its mean DGS3MO yield. The mean uses all available yields and is a decimal rate. |
 
-To calculate a daily SPY log return, divide the current adjusted close by the previous adjusted close and take the logarithm. The first date in the database has no return. The closing date determines the period, so the first validation return uses the last close of the calibration period.
+The daily SPY log return is the logarithm of the ratio of the current adjusted close to the previous one. The first date in the database has no return. Group returns by their closing dates. The first validation return uses the last calibration close.
 
-Annualized volatility is the sample standard deviation of log returns times the square root of 252. The rolling estimate uses the latest 20 returns, including the current day's return. The period estimate uses every return in that period. The lag-1 statistic is the Pearson correlation of consecutive absolute returns within each period.
+To annualize volatility, multiply the sample standard deviation of log returns by the square root of 252. The rolling estimate uses the latest 20 returns, including the current day's return. The period estimate uses every return in that period. The lag-1 statistic is the Pearson correlation of consecutive absolute returns within each period.
 
 The starting risk-free rate for option pricing is the mean of all available DGS3MO yields in the calibration period. The daily view reports missing yields as `NULL`.
 
 ## Sources
 
-- Daily adjusted closing prices for SPY come from Yahoo Finance. The database records which archived CSV it used and the file's checksum. [SPY historical data](https://finance.yahoo.com/quote/SPY/history/)
-- The Board of Governors of the Federal Reserve System publishes DGS3MO, the market yield on U.S. Treasury securities at 3-month constant maturity. The series is in the public domain. Retrieved from FRED on 2026-11-27. [FRED series](https://fred.stlouisfed.org/series/DGS3MO)
+- Yahoo Finance supplies daily adjusted closes for SPY. The database records the archive and its checksum. [SPY historical data](https://finance.yahoo.com/quote/SPY/history/)
+- DGS3MO is the market yield on U.S. Treasury securities at 3-month constant maturity. The Board of Governors of the Federal Reserve System publishes the series. It is in the public domain. Retrieved from FRED on 2026-11-27. [FRED series](https://fred.stlouisfed.org/series/DGS3MO)

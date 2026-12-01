@@ -1,7 +1,7 @@
 [project]
 name = "finmath-dealer-gamma"
 version = "0.1.0"
-description = "Agent-based model of dealer gamma hedging and market stability."
+description = "Agent-based simulation of how dealer gamma affects market volatility."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = []

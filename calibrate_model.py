@@ -16,8 +16,8 @@ from market_model import ANALYSIS_STEPS, BURN_IN, ROOT, TOTAL_STEPS, TRADING_DAY
 from market_model import Parameters, load_parameters, simulate
 
 
-NEWS_GRID = (0.004, 0.007, 0.010, 0.013, 0.016, 0.019, 0.022, 0.025)
-TREND_GRID = (0.0, 0.25, 0.50, 0.75, 1.00, 1.25, 1.50, 2.00)
+NOISE_SCALE_GRID = (0.10, 0.20, 0.30, 0.40, 0.50, 0.65, 0.80, 1.00)
+ACTIVITY_PERSISTENCE_GRID = (0.0, 0.20, 0.40, 0.60, 0.75, 0.85, 0.92, 0.98)
 FIT_SEEDS = tuple(range(1100, 1106))
 VALIDATION_SEEDS = tuple(range(2100, 2130))
 
@@ -48,8 +48,9 @@ def return_statistics(returns):
     }
 
 
-def simulated_returns(parameters, seed):
-    return [day.log_return for day in simulate(parameters, seed=seed) if day.step > BURN_IN]
+def simulated_returns(parameters, seed, *, long_fraction=0.5):
+    return [day.log_return for day in simulate(parameters, seed=seed, long_fraction=long_fraction)
+            if day.step > BURN_IN]
 
 
 def neighbors(grid, value):
@@ -58,29 +59,41 @@ def neighbors(grid, value):
     return sorted({(point + value) / 2 for point in adjacent})
 
 
-def fit(path):
-    returns, period, rate, sources = read_history(path, "calibration")
+def fit_sample(returns, rate):
     target = return_statistics(returns)
-    base = Parameters(NEWS_GRID[0], TREND_GRID[0], mean(returns), rate, target["annualized_volatility"])
+    base = Parameters(
+        fundamental_news_std_daily=target["annualized_volatility"] / math.sqrt(TRADING_DAYS),
+        noise_order_scale=NOISE_SCALE_GRID[0],
+        noise_activity_persistence=ACTIVITY_PERSISTENCE_GRID[0],
+        fundamental_drift_daily=mean(returns),
+        risk_free_rate_annual=rate,
+        initial_volatility_annual=target["annualized_volatility"],
+    )
     trials = {}
 
-    def evaluate(news_std, trend_limit):
-        parameters = replace(base, fundamental_news_std_daily=news_std, trend_order_limit=trend_limit)
+    def evaluate(scale, persistence):
+        parameters = replace(base, noise_order_scale=scale, noise_activity_persistence=persistence)
         moments = [return_statistics(simulated_returns(parameters, seed)) for seed in FIT_SEEDS]
         averages = {metric: mean(row[metric] for row in moments) for metric in target}
         volatility_error = averages["annualized_volatility"] / target["annualized_volatility"] - 1
         correlation_error = averages["abs_return_lag1_correlation"] - target["abs_return_lag1_correlation"]
         loss = volatility_error**2 + correlation_error**2
-        trials[news_std, trend_limit] = {"loss": loss, "mean_simulated_statistics": averages}
+        trials[scale, persistence] = {"loss": loss, "mean_simulated_statistics": averages}
 
-    for candidate in product(NEWS_GRID, TREND_GRID):
+    for candidate in product(NOISE_SCALE_GRID, ACTIVITY_PERSISTENCE_GRID):
         evaluate(*candidate)
-    coarse_news, coarse_trend = min(trials, key=lambda candidate: trials[candidate]["loss"])
-    for candidate in product(neighbors(NEWS_GRID, coarse_news), neighbors(TREND_GRID, coarse_trend)):
+    coarse = min(trials, key=lambda candidate: trials[candidate]["loss"])
+    for candidate in product(neighbors(NOISE_SCALE_GRID, coarse[0]), neighbors(ACTIVITY_PERSISTENCE_GRID, coarse[1])):
         if candidate not in trials:
             evaluate(*candidate)
-    best_news, best_trend = min(trials, key=lambda candidate: trials[candidate]["loss"])
-    fitted = replace(base, fundamental_news_std_daily=best_news, trend_order_limit=best_trend)
+    best = min(trials, key=lambda candidate: trials[candidate]["loss"])
+    fitted = replace(base, noise_order_scale=best[0], noise_activity_persistence=best[1])
+    return fitted, target, trials, coarse
+
+
+def fit(path):
+    returns, period, rate, sources = read_history(path, "calibration")
+    fitted, target, trials, _ = fit_sample(returns, rate)
     return {
         "parameters": asdict(fitted),
         "calibration_period": period,
@@ -90,7 +103,7 @@ def fit(path):
         "analysis_steps": ANALYSIS_STEPS,
         "candidates_evaluated": len(trials),
         "historical_statistics": target,
-        **trials[best_news, best_trend],
+        **trials[fitted.noise_order_scale, fitted.noise_activity_persistence],
     }
 
 

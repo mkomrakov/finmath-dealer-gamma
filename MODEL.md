@@ -1,61 +1,48 @@
 # Market model
 
-The model has 40 fundamentalists, 40 trend followers, and 20 option dealers. Each agent has a cash balance and a stock position. The dealer also holds European calls on the stock. The clearing account fills residual orders and takes the opposite option positions. All stocks and options in the simulation use synthetic prices and positions. The research question follows [Buis et al. (2024)](https://doi.org/10.1016/j.jedc.2024.104880).
+The model tests how the dealer book affects market volatility. It has 40 constrained arbitrageurs, 40 noise traders, and 20 option dealers. Dealers trade European calls and hedge in the stock. The clearing account fills the remaining stock orders and takes the other side of the options. The research question follows Buis et al. (2024). [Gamma Positioning and Market Quality](https://doi.org/10.1016/j.jedc.2024.104880)
 
-## Session sequence
+## Agents and session sequence
 
-1. Add the mean daily SPY log return and independent Gaussian news to the log fundamental value. Start the fundamental value and stock price at 100.
-2. If the calls have expired, settle them in cash at the prior close. Open new 30-session calls with a strike equal to the prior close. Transfer the premium between the dealers and the clearing account.
-3. Each fundamentalist buys if the new fundamental value exceeds the prior close and sells if it is lower. Use a hyperbolic tangent of the log price gap divided by an agent-specific scale. Multiply this value by the order limit.
-4. Each trend follower uses the exponential moving average of prior log returns. Use a hyperbolic tangent of this momentum divided by an agent-specific scale, then cube it and multiply by the fitted trend order limit.
-5. Each dealer calculates the call delta at the prior close. Set the target stock position to minus the signed option quantity times delta. Send the difference between the target and current stock positions to the auction. Price and hedge the calls with [Black and Scholes (1973)](https://doi.org/10.1086/260062).
-6. Sum the signed orders from the agents and the external sale, if one is scheduled. Set the new log price to the old log price plus the price impact coefficient times that sum. Execute all orders at the new price. The clearing account takes the opposite stock quantity.
-7. Update the stock and cash balances, the option term, the option mark, the two momentum averages, and volatility. Compute annualized volatility from the sample standard deviation of the last 20 simulated returns. Use the SPY calibration volatility before the window is full.
+1. Start the stock price and reference value at 100. Each session, add the mean SPY return from the calibration sample and independent Gaussian news to the log reference value. Use the daily SPY volatility as a proxy for the news standard deviation.
+2. Arbitrageurs compare the new reference value with the prior close. They target a long position when the stock is cheap and a short position when it is expensive. The target is zero inside a band of twice the stock transaction cost. Outside the band, use a share of capacity proportional to how far the absolute log price gap exceeds the band, up to 100%. The leverage and expected-shortfall caps limit capacity. A stock borrow cap also applies to short positions. Send an order for the difference between the target and current holding.
+3. Each noise order combines a shared Gaussian demand shock with an independent Gaussian shock, using weights of 0.8 and 0.6. A common activity multiplier scales both. Its logarithm is a centered Gaussian AR(1) process with standard deviation 0.7 and fitted persistence, shifted by minus 0.7 squared. The offset makes the stationary mean squared multiplier equal to one. The current shocks set the order signs. These noise orders can pull the price away from the reference value.
+4. Settle expired calls in cash at the prior close and open new calls with a strike at that price. Long dealers pay the Leland bid. Short dealers receive the Leland ask. Each dealer targets a stock position of minus the signed call quantity times its side's delta. Use the prior close and the previous session's rolling stock volatility to quote the calls.
+5. Add the three groups' orders and any external order. Add 0.001 times the total number of shares ordered to the prior log price. Fill all orders at the new price. Each active stock trade pays 0.10% of its absolute notional to the clearing account, which takes the opposite net stock quantity.
+6. Update cash, shares, the option term, the closing option bid and ask, and the risk windows. Annualize stock volatility by multiplying the sample standard deviation of the last 20 log returns by the square root of 252. Use the historical calibration volatility until the window fills.
 
-The portfolio targets use the price available before execution. Delta can change when the auction moves the price. The CSV gives net dealer gamma at the time of the hedge signal. The recorded option mark uses the closing price and remaining term. At expiry the mark is the intrinsic value.
+The model has one tradable stock. The reference value stands in for the other side of a convergence position. The cash column shows each account's change in cash since inception. At the signal price, add an arbitrageur's $250 endowment, cash, and marked stock position to get available equity. Floor the result at zero. Stock targets use this equity with a gross leverage cap of 1 and a short limit of 1.5 shares. Each trader has a response scale between 0.015 and 0.045 in log-price units.
 
-## Parameters
+Each arbitrageur limits estimated one-session expected shortfall to 2% of available equity. For each side, average the worst 2.5% of the last 100 simple stock returns, using a fractional weight at the cutoff. Negative returns are losses for a long position. Positive returns are losses for a short position. Until 100 returns are available, use normal expected shortfall at the prevailing volatility. Floor the loss rate at 0.5%. Apply the limits at the signal price.
 
-| Quantity | Setting | Basis |
-| --- | --- | --- |
-| Daily news standard deviation | Estimated by grid search | SPY calibration sample |
-| Trend order limit | Estimated by grid search | SPY calibration sample |
-| Daily fundamental drift | Mean SPY log return | SPY calibration sample |
-| Initial annualized volatility | Sample annualized SPY volatility | SPY calibration sample |
-| Annual discount rate | Mean DGS3MO yield, used as a continuous rate | 2018–2022 Treasury data |
-| Fundamentalist order limit and response scales | 1.6 shares and 40 equally spaced scales from 0.055 to 0.125 | Scenario assumptions |
-| Trend follower response scales | 20 equally spaced scales from 0.004 to 0.012 in each of two groups | Scenario assumptions |
-| Momentum weights on the latest return | 0.40 in the fast group and 0.15 in the slow group | Scenario assumptions |
-| Log price impact per share | 0.001 | Scenario assumption |
-| Gross option position | Two one-share calls per dealer | Scenario assumption |
-| Call term and quote volatility floor | 30 sessions and 5% annualized | Scenario assumptions |
+With one-way cost $\kappa$, daily step $\Delta t=1/252$, and stock volatility $\sigma$, the Leland number is $\sqrt{2/\pi}\,2\kappa/(\sigma\sqrt{\Delta t})$. Apply $\sigma\sqrt{1-\mathrm{Le}}$ to buyer quotes and $\sigma\sqrt{1+\mathrm{Le}}$ to writer quotes in Black-Scholes. The volatility floor of 5% and the 0.10% one-way cost keep both quote volatilities positive. Each dealer holds two one-share calls with a 30-session term. At expiry, the bid and ask both equal the intrinsic value.
 
-Change the fraction of long dealers to set the net option position. At fractions `0`, `0.25`, `0.5`, `0.75`, and `1`, there are 0, 5, 10, 15, and 20 long dealers respectively. At `0.5`, equal signed positions cancel in aggregate because the dealers have identical contracts. One simulation day is one trading session. There are 252 sessions per year.
+## Scenarios and scope
 
-The clearing account supplies liquidity at a single price. The model abstracts from bid-ask spreads, order priority, partial fills, and variable depth. Cash earns zero interest, the stock pays zero dividends, and the accounts can borrow cash and short stock. The discount rate enters the option formula. Dealer position sizes and the clearing impact coefficient are scenario inputs.
+Long fractions of 0, 0.25, 0.5, 0.75, and 1 give 0, 5, 10, 15, and 20 long dealers. At 0.5 the signed call quantities sum to zero. Long and short dealers use different volatilities to compute delta and gamma, so the dealers can still have net gamma and trade stock. The CSV gives aggregate gamma at the signal price, closing option quotes, and fees. A scheduled sale places one extra stock order in the selected session.
+
+Each step is one trading session. The clearing account fills all stock orders at one price. The model abstracts from order priority and changes in market depth. Cash earns zero interest and the stock pays zero dividends. The option formula uses the mean DGS3MO rate in the calibration period as a continuous rate.
 
 ## Calibration and validation
 
-Fit in the neutral gamma scenario. Use the 2018–2022 SPY daily log returns. Choose the daily standard deviation of fundamental news and the trend order limit by minimizing the sum of two squared errors. The first error is the relative error in annualized volatility. The second is the difference in lag-1 Pearson correlation of absolute returns. Use the mean of each statistic over six runs with seeds 1100–1105. Use the same seeds for every candidate.
+Fit the noise order scale and activity persistence on daily SPY returns from 2018–2022 with a balanced call book. For each candidate, average annualized volatility and the lag-1 Pearson correlation of absolute returns over seeds 1100–1105. Minimize the sum of the squared relative volatility error and the squared correlation error. Search the coarse grid in `calibrate_model.py`, then test midpoints next to the best coarse candidate. Each run has 200 burn-in sessions and 1,200 analysis sessions.
 
-Search the full grid in `calibrate_model.py`. Then evaluate the midpoints between the best coarse value and its neighbors on each axis. Keep the best candidate across both stages. Each run has 200 burn-in sessions and 1,200 analysis sessions. The parameter file records the fitted values, observed statistics, fit statistics, and input checksums.
-
-Validate at the fitted values with 30 fresh seeds, 2100–2129. Compare the 502 SPY daily returns from 2023–2024 to the first 502 post-burn-in returns of each run. For each statistic, report the historical value, the simulation median, and the empirical 2.5th and 97.5th percentiles across runs. A statistic matches if its historical value is within that interval. For the fat-tail check, require positive historical and median simulated excess kurtosis as well. Compute excess kurtosis as the fourth central moment divided by the square of the second central moment, minus three. This check uses one measure of return tails. See [Cont (2001)](https://doi.org/10.1080/713665670).
+Validate with 30 fresh seeds, 2100–2129. Use the first 502 returns after burn-in to match the 2023–2024 SPY sample length. A statistic matches if its historical value is inside the central 95% of the simulated statistics. For the fat-tail check, both the historical excess kurtosis and the simulated median must be positive. Excess kurtosis is the fourth central moment divided by the square of the second central moment, minus three. [Cont (2001)](https://doi.org/10.1080/713665670)
 
 ## Results
 
-The search evaluated 72 candidates. The fitted daily news standard deviation is 1.30%, and the trend order limit is 0.875 shares per agent. The annual discount rate is 1.31068%. See [the parameter file](calibrated_parameters.json).
+The search tested 72 candidates. The best noise order scale was 0.40 shares and the activity persistence was 0.95. The fitted parameter file records the estimates, fit statistics, and input checksums. [Fitted parameters](calibrated_parameters.json)
 
 | Calibration statistic, 2018–2022 | SPY | Simulation mean |
 | --- | ---: | ---: |
-| Annualized volatility | 21.64% | 21.59% |
-| Lag-1 correlation of absolute returns | 0.384 | 0.383 |
-| Excess kurtosis | 11.187 | −0.098 |
+| Annualized volatility | 21.64% | 21.37% |
+| Lag-1 correlation of absolute returns | 0.384 | 0.380 |
+| Excess kurtosis | 11.187 | 14.666 |
 
 | Validation statistic, 2023–2024 | SPY | Simulation median | Central 95% of simulations |
 | --- | ---: | ---: | ---: |
-| Annualized volatility | 12.81% | 21.81% | 20.38% to 24.31% |
-| Lag-1 correlation of absolute returns | 0.015 | 0.389 | 0.336 to 0.461 |
-| Excess kurtosis | 0.753 | −0.140 | −0.504 to 0.269 |
+| Annualized volatility | 12.81% | 20.05% | 14.20% to 30.49% |
+| Lag-1 correlation of absolute returns | 0.015 | 0.319 | 0.193 to 0.580 |
+| Excess kurtosis | 0.753 | 4.128 | 1.532 to 41.370 |
 
-The model reproduces the positive lag-1 correlation of absolute returns in the calibration sample. In the validation period it overestimates volatility and the persistence of absolute returns. The simulated returns also have lower excess kurtosis in both periods. All three validation statistics fall outside the corresponding simulation intervals. The fitted configuration represents the 2018–2022 calibration period.
+Simulated volatility and lag-1 correlation of absolute returns come close to the calibration figures. Variation in noise activity gives positive excess kurtosis. All three historical validation statistics fall below their simulation intervals. The fitted model represents a more volatile market than the 2023–2024 sample.
