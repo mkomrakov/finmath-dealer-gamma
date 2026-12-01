@@ -2,6 +2,31 @@
 
 This Financial Mathematics project at HSE University uses an agent-based model to study how dealers' delta hedging affects market volatility as dealer gamma changes. The repository includes market data for calibration.
 
+## Run with Task
+
+Install [Task](https://taskfile.dev/docs/installation) and [uv](https://docs.astral.sh/uv/). Run these commands from the repository root.
+
+```sh
+task --list
+task run
+task run -- --seed 101 --long-fraction 0.75 --output data/local/model/long.csv
+task run:shock
+task test
+```
+
+`task run` writes the baseline CSV. `task run:shock` uses short gamma and adds a sale of 25 shares at session 601. Both write to `data/local/model/` by default.
+
+Download the SPY CSV as shown in [Build the daily database](#build-the-daily-database) before you run `task db:build`. The fit and validation tasks write JSON files to `data/local/model/`.
+
+```sh
+task db:build
+task run:fit
+task run:validate -- --parameters data/local/model/calibrated_parameters.json
+task run:notebook
+```
+
+Use `DATABASE=path/to/file.sqlite3` to select a different database for the build, fit, or validation. To build from a different SPY CSV, set `SPY_CSV` to its path and `SPY_INPUT_URL` to its source URL. `task run:notebook` opens the study in JupyterLab.
+
 ## Open the calibration database
 
 The SQLite snapshot at `data/calibration.sqlite3` contains DGS3MO yields and summary statistics for SPY. Query it with the SQLite command line.

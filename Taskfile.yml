@@ -1,0 +1,57 @@
+version: '3'
+
+vars:
+  DATABASE: data/local/calibration.sqlite3
+  SPY_CSV: data/local/spy.csv
+  SPY_INPUT_URL: https://raw.githubusercontent.com/Setooooo/etf-insight/25eafd054ddb16d5471761312a0c852a672d6431/data/raw/SPY.csv
+
+tasks:
+  run:
+    desc: Run the baseline simulation and write a CSV.
+    cmds:
+      - >-
+        uv run --locked market_model.py --seed 4200 --long-fraction 0.5
+        --output data/local/model/baseline.csv
+        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  run:shock:
+    desc: Run the short-gamma scenario with a sell shock and write a CSV.
+    cmds:
+      - >-
+        uv run --locked market_model.py --seed 4200 --long-fraction 0
+        --shock-step 601 --sell-quantity 25 --output data/local/model/shock.csv
+        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  db:build:
+    desc: Build the daily SQLite database from a local SPY CSV.
+    cmds:
+      - >-
+        uv run --locked build_database.py --spy-csv {{.SPY_CSV | shellQuote}}
+        --spy-input-url {{.SPY_INPUT_URL | shellQuote}} --output {{.DATABASE | shellQuote}}
+
+  run:fit:
+    desc: Fit the model on the calibration period and write the parameters as JSON.
+    cmds:
+      - >-
+        uv run --locked calibrate_model.py --database {{.DATABASE | shellQuote}} fit
+        --output data/local/model/calibrated_parameters.json
+        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  run:validate:
+    desc: Validate the model on the held-out period and write a JSON report.
+    cmds:
+      - >-
+        uv run --locked calibrate_model.py --database {{.DATABASE | shellQuote}} validate
+        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  run:notebook:
+    desc: Open the research notebook in JupyterLab.
+    cmds:
+      - >-
+        uv run --locked --group notebook jupyter lab research.ipynb
+        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  test:
+    desc: Run the model unit tests.
+    cmds:
+      - uv run --locked python -m unittest discover -s tests
