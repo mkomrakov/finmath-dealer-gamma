@@ -2,6 +2,20 @@
 
 The model tests how the dealer book affects market volatility. It has 40 constrained arbitrageurs, 40 noise traders, and 20 option dealers. Dealers trade European calls and hedge in the stock. The clearing account fills the remaining stock orders and takes the other side of the options. The research question follows Buis et al. (2024). [Gamma Positioning and Market Quality](https://doi.org/10.1016/j.jedc.2024.104880)
 
+## Preregistered hypotheses
+
+The hypotheses, tests and seeds below are fixed before the confirmatory runs. The metric of a run is the annualized realized volatility of the public price, over the 1,200 sessions after a 200-session burn-in. Every configuration has 40 replications. The Holm correction at α = 0.05 covers the three primary p-values. `task hypotheses` runs everything in this section and writes `data/local/model/hypotheses.json`.
+
+| | Hypothesis (Lecture 11, §11.9, Table 9) | Primary test | Effect size | Seeds |
+| --- | --- | --- | --- | --- |
+| H1 | Volatility is higher when all dealers are short gamma than when all are long. | One-sided paired t-test | Mean paired difference, 95% t interval, Cohen's d_z | 7000–7039, paired |
+| H2 | Volatility falls as the share of long dealers rises (0, 0.25, 0.5, 0.75, 1). | Exact one-sided binomial test that more than half of the per-seed Spearman correlations are negative | Share of negative correlations with Clopper–Pearson 95% interval; median Spearman ρ | 7000–7039, the same paths at every share |
+| H3 | Excess kurtosis is higher when all dealers are short gamma than when all are long. | One-sided Mann–Whitney U | Hodges–Lehmann shift with a bootstrap 95% interval (5,000 draws) | 7100–7139 short, 7200–7239 long |
+
+Diagnostics outside the correction: Shapiro–Wilk on the H1 differences and a one-sided Wilcoxon signed-rank test as a robustness check. Sensitivity: the H1 effect at 0.5, 1, 2, 3 and 4 option units per dealer, on the same 40 seed pairs.
+
+A result against the stated direction is reported as a result. The hypotheses do not change after the runs.
+
 ## Agents and session sequence
 
 1. Start the stock price and reference value at 100. Each session, add the mean SPY return from the calibration sample and independent Gaussian news to the log reference value. Use the daily SPY volatility as a proxy for the news standard deviation.
