@@ -1,17 +1,51 @@
 {
   "parameters": {
-    "fundamental_news_std_daily": 0.013632891745676615,
-    "noise_order_scale": 0.4,
-    "noise_activity_persistence": 0.95,
+    "fundamental_news_std_daily": 0.0059,
+    "noise_flow_std": 7.0,
+    "crowd_position": 2.5,
     "fundamental_drift_daily": 0.00034825320290695055,
     "risk_free_rate_annual": 0.013106799999999998,
     "initial_volatility_annual": 0.21641544725835324
   },
   "fitted_parameters": [
-    "noise_order_scale",
-    "noise_activity_persistence"
+    "noise_flow_std",
+    "crowd_position"
   ],
   "fixed_parameters": {},
+  "literature_parameters": {
+    "fundamental_news_std_daily": "sigma_eta = 0.0059, the daily news std of the Kirman reference"
+  },
+  "data_parameters": [
+    "fundamental_drift_daily",
+    "risk_free_rate_annual",
+    "initial_volatility_annual"
+  ],
+  "search_grids": {
+    "noise_flow_std": [
+      1.0,
+      2.0,
+      3.0,
+      4.0,
+      6.0,
+      8.0,
+      11.0,
+      15.0
+    ],
+    "crowd_position": [
+      0.5,
+      1.0,
+      1.5,
+      2.0,
+      2.5,
+      3.0,
+      4.0,
+      5.0
+    ]
+  },
+  "best_on_grid_edge": {
+    "noise_flow_std": false,
+    "crowd_position": false
+  },
   "calibration_period": {
     "start": "2018-01-01",
     "end": "2022-12-31",
@@ -34,13 +68,27 @@
   "candidates_evaluated": 72,
   "historical_statistics": {
     "annualized_volatility": 0.21641544725835324,
+    "kurtosis": 14.186505755898343,
+    "excess_kurtosis": 11.186505755898343,
+    "return_lag1_correlation": -0.15828522493472277,
     "abs_return_lag1_correlation": 0.383605908907829,
-    "excess_kurtosis": 11.186505755898343
+    "abs_return_lag5_correlation": 0.3450401757562957,
+    "abs_return_lag20_correlation": 0.19056733844328697,
+    "leverage_correlation": -0.12247689168149732
   },
-  "loss": 0.00017539652092835587,
+  "loss": 0.00043858056774501034,
   "mean_simulated_statistics": {
-    "annualized_volatility": 0.21365387252688844,
-    "abs_return_lag1_correlation": 0.3800611209162466,
-    "excess_kurtosis": 14.666252346188843
+    "annualized_volatility": 0.2196790522233838,
+    "kurtosis": 56.4893298946624,
+    "excess_kurtosis": 53.4893298946624,
+    "return_lag1_correlation": 0.09425082688452618,
+    "abs_return_lag1_correlation": 0.36907436380300646,
+    "abs_return_lag5_correlation": 0.14790544215830814,
+    "abs_return_lag20_correlation": 0.10593898780423396,
+    "leverage_correlation": -0.09442735336656759
+  },
+  "seed_standard_deviation": {
+    "annualized_volatility": 0.044758051311649,
+    "abs_return_lag1_correlation": 0.14892517556968662
   }
 }

@@ -34,7 +34,7 @@ tasks:
     cmds:
       - >-
         uv run --locked python -m dealer_gamma.calibrate_model --database {{.DATABASE | shellQuote}} fit
-        --output data/local/model/calibrated_parameters.json
+        --output calibrated_parameters.json
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
   run:validate:
@@ -44,11 +44,25 @@ tasks:
         uv run --locked python -m dealer_gamma.calibrate_model --database {{.DATABASE | shellQuote}} validate
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
+  check:
+    desc: Run the market and behaviour checks and write a JSON report.
+    cmds:
+      - >-
+        uv run --locked python -m dealer_gamma.checks --database {{.DATABASE | shellQuote}}
+        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
+  hypotheses:
+    desc: Test the preregistered hypotheses H1-H3 and the sensitivity grid and write a JSON report.
+    cmds:
+      - >-
+        uv run --locked --group analysis python -m dealer_gamma.hypotheses
+        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
+
   run:notebook:
     desc: Open the research notebook in JupyterLab.
     cmds:
       - >-
-        uv run --locked --group notebook jupyter lab research.ipynb
+        uv run --locked --group notebook --group analysis jupyter lab research.ipynb
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
   test:

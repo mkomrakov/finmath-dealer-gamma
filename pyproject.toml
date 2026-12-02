@@ -17,6 +17,9 @@ package = true
 module-name = "dealer_gamma"
 
 [dependency-groups]
+analysis = [
+    "scipy>=1.16",
+]
 notebook = [
     "jupyterlab>=4.6.6",
     "matplotlib>=3.11.2",

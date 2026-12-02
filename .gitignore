@@ -5,3 +5,5 @@ data/local/
 !data/calibration.sqlite3
 .venv/
 .idea/
+docs/
+tmp/
