@@ -10,17 +10,16 @@ sql:
     queries: queries
     strict_function_checks: true
     codegen:
-      - out: db
+      - out: src/dealer_gamma/db
         plugin: python
         options:
-          package: db
+          package: dealer_gamma.db
           emit_init_file: true
           sql_driver: sqlite3
           model_type: dataclass
           emit_exact_table_names: true
           omit_unused_models: true
           overrides:
-            # sqlc's SQLite engine types `avg(x) / 100.0` in a view as an integer.
             - column: period_summary.mean_treasury_3m_annual_rate
               py_type:
                 type: float

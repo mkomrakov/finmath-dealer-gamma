@@ -14,10 +14,11 @@ import sqlite3
 from statistics import correlation, stdev
 from tempfile import TemporaryDirectory
 
-from db import build as queries
+from . import PROJECT_ROOT
+from .db import build as queries
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = PROJECT_ROOT
 SPY_URL = "https://finance.yahoo.com/quote/SPY/history/"
 FRED_URL = "https://fred.stlouisfed.org/series/DGS3MO"
 FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DGS3MO&cosd=2018-01-01&coed=2024-12-31"

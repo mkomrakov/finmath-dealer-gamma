@@ -45,7 +45,7 @@ Keep daily SPY prices and returns in your local database. See the [Yahoo Terms o
 
 ## Build the daily database
 
-The command-line scripts use the Python 3.14 standard library. Run `uv sync` to create the environment. uv installs Python 3.14 if needed. [uv documentation](https://docs.astral.sh/uv/)
+The model is the `dealer_gamma` package in `src/`. Its command-line modules use only the Python 3.14 standard library. Run `uv sync` to create the environment and install the package in editable mode. uv installs Python 3.14 if needed. [uv documentation](https://docs.astral.sh/uv/)
 
 Use a `Date` column with ISO dates and an `Adj Close` column with prices adjusted for cash dividends and splits. The example downloads the Yahoo Finance CSV used for the snapshot.
 
@@ -53,7 +53,7 @@ Use a `Date` column with ISO dates and an `Adj Close` column with prices adjuste
 mkdir -p data/local
 spy_input_url='https://raw.githubusercontent.com/Setooooo/etf-insight/25eafd054ddb16d5471761312a0c852a672d6431/data/raw/SPY.csv'
 curl --fail --location "$spy_input_url" --output data/local/spy.csv
-uv run build_database.py --spy-csv data/local/spy.csv --spy-input-url "$spy_input_url"
+uv run python -m dealer_gamma.build_database --spy-csv data/local/spy.csv --spy-input-url "$spy_input_url"
 sqlite3 -readonly -header -column data/local/calibration.sqlite3 \
   'SELECT * FROM market_daily ORDER BY trade_date DESC LIMIT 5;'
 ```
@@ -65,22 +65,58 @@ The script reads Treasury yields from `data/treasury_3m.csv`. It replaces the ou
 A run lasts 1,400 sessions, including 200 for burn-in. This example uses the saved parameters. With a long fraction of `0.5`, ten dealers are long and ten are short. The call quantities offset. Dealers on the two sides can still send different orders because they use different Leland volatilities.
 
 ```sh
-uv run market_model.py --seed 4200 --long-fraction 0.5 \
+uv run python -m dealer_gamma.market_model --seed 4200 --long-fraction 0.5 \
   --output data/local/model/baseline.csv
 ```
 
-Each CSV row gives prices, volatility, the option bid and ask, stock trading fees, and each group's orders, cash, and shares. Select `in_analysis = 1` to skip burn-in. Add `--shock-step 601 --sell-quantity 25` to sell 25 shares in session 601.
+Each CSV row gives prices, volatility, the option bid and ask, and stock trading fees. Then come `<group>_order`, `<group>_shares`, and `<group>_cash` for each agent group in configuration order (`arbitrage`, `noise`, `dealer`, and `shock` in the baseline) and for the `clearing` account. Select `in_analysis = 1` to skip burn-in. Add `--shock-step 601 --sell-quantity 25` to sell 25 shares in session 601.
+
+## Configure the market
+
+The command line runs the baseline market. In Python or the notebook, a `MarketConfig` sets the agent groups and the market rules. `baseline_config(long_fraction)` returns the fitted model. Builders make groups with the baseline defaults, and keyword arguments set agent fields, including the strategy functions that define behavior.
+
+```python
+from dealer_gamma.agents import AgentGroup, PartialHedge, StudentTShock, arbitrageurs, dealers, noise_traders, tanh_response
+from dealer_gamma.market_model import SqrtImpact, baseline_config, load_parameters, simulate, write_csv
+
+config = baseline_config(long_fraction=0.0).with_group(dealers(40, long_fraction=0.0, hedge=PartialHedge(0.5)))
+config = config.with_group(arbitrageurs(20, response=tanh_response)).with_shock(601, 25.0)
+history = list(simulate(load_parameters("calibrated_parameters.json"), seed=4200, config=config))
+write_csv(history, "data/local/model/custom.csv")
+```
+
+| Part | Built-in choices (baseline first) |
+| --- | --- |
+| Arbitrageur `response` | `linear_response`, `step_response`, `tanh_response` |
+| Arbitrageur `risk` | `historical_es`, `normal_es`, `no_risk_limit` |
+| Noise trader `own_shock`, market `common_shock` | `gaussian_shock`, `StudentTShock(df)` |
+| Dealer `hedge` | `full_hedge`, `PartialHedge(ratio)`, `BandHedge(width)` |
+| Dealer or market `quote_volatility` | `leland_volatility`, `black_scholes_volatility` |
+| Market `price_impact` | `LinearImpact(0.001)`, `SqrtImpact(coefficient)` |
+| Market `noise_activity` | `AR1Activity(std=0.7)`, `ConstantActivity()` |
+
+`MarketConfig` also sets the trade cost, option term, volatility window and floor, and the expected-shortfall window, tail, and floor. It rejects a Leland quote whose buyer volatility is undefined at the volatility floor. With the 5% floor, the one-way cost must stay below about 0.197%.
+
+A new agent type is a dataclass that extends `Agent` and implements `order(session)`. Add it with `config.with_group(AgentGroup("name", agents))`. The group name `clearing` is reserved. `research.ipynb` section 7.2 has an example.
+
+Rules for strategies and agents:
+
+- A strategy function uses only its arguments and draws random numbers only from the generator it receives. `simulate` copies agents for each run but shares functions and their closures, so state kept in a closure would leak between runs.
+- Keep state that lasts across sessions in fields of the agent. Each run starts from a fresh copy of the configured agents.
+- `order` and `settle` return amounts and leave the accounts alone. The market books the agent's side and the clearing account's side.
+- On a renewal session, `session.settlement` is the payoff of the expired call and `session.call(sigma)` prices the new one. `session.log_returns` holds the returns of completed sessions: session `t` sees `t − 1` of them.
+- An agent that reads `session.noise_scale` or `session.parameters` declares the parameters it uses in `uses_parameters`. The fit estimates only the declared parameters. If none is declared, `fit_sample` raises an error. A run with constant returns also raises an error, because its statistics are undefined.
 
 ## Fit and validate the model locally
 
 Build the daily SQLite database first. Fit on data from 2018 through 2022 and validate on data from 2023 through 2024.
 
 ```sh
-uv run calibrate_model.py fit --output data/local/model/calibrated_parameters.json
-uv run calibrate_model.py validate --parameters data/local/model/calibrated_parameters.json
+uv run python -m dealer_gamma.calibrate_model fit --output data/local/model/calibrated_parameters.json
+uv run python -m dealer_gamma.calibrate_model validate --parameters data/local/model/calibrated_parameters.json
 ```
 
-Validation saves `data/local/model/validation.json`. To simulate with a new fit, pass the fitted parameter file to `market_model.py --parameters`.
+Validation saves `data/local/model/validation.json`. To simulate with a new fit, pass the fitted parameter file to `dealer_gamma.market_model --parameters`.
 
 ## Read the research notebook
 
@@ -93,9 +129,9 @@ uv run --group notebook jupyter lab research.ipynb
 
 ## Change the database queries
 
-The scripts query SQLite through typed functions in `db/`. [sqlc](https://sqlc.dev) checks the queries in `queries/` against `schema.sql` and generates the Python functions with the [sqlc-gen-better-python](https://github.com/rayakame/sqlc-gen-better-python) plugin. Each query binds its arguments as parameters.
+The modules query SQLite through typed functions in `src/dealer_gamma/db/`. [sqlc](https://sqlc.dev) checks the queries in `queries/` against `schema.sql` and generates the Python functions with the [sqlc-gen-better-python](https://github.com/rayakame/sqlc-gen-better-python) plugin. Each query binds its arguments as parameters.
 
-After you edit the schema or a query, regenerate and commit the package. Make changes to `db/` through the generator. Run `sqlc diff` to check `db/` against the SQL.
+After you edit the schema or a query, regenerate and commit the package. Make changes to `src/dealer_gamma/db/` through the generator. Run `sqlc diff` to check the package against the SQL.
 
 ```sh
 sqlc generate

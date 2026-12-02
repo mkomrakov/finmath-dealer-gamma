@@ -7,6 +7,11 @@
     "risk_free_rate_annual": 0.013106799999999998,
     "initial_volatility_annual": 0.21641544725835324
   },
+  "fitted_parameters": [
+    "noise_order_scale",
+    "noise_activity_persistence"
+  ],
+  "fixed_parameters": {},
   "calibration_period": {
     "start": "2018-01-01",
     "end": "2022-12-31",

@@ -10,7 +10,7 @@ tasks:
     desc: Run the baseline simulation and write a CSV.
     cmds:
       - >-
-        uv run --locked market_model.py --seed 4200 --long-fraction 0.5
+        uv run --locked python -m dealer_gamma.market_model --seed 4200 --long-fraction 0.5
         --output data/local/model/baseline.csv
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
@@ -18,7 +18,7 @@ tasks:
     desc: Run the short-gamma scenario with a sell shock and write a CSV.
     cmds:
       - >-
-        uv run --locked market_model.py --seed 4200 --long-fraction 0
+        uv run --locked python -m dealer_gamma.market_model --seed 4200 --long-fraction 0
         --shock-step 601 --sell-quantity 25 --output data/local/model/shock.csv
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
@@ -26,14 +26,14 @@ tasks:
     desc: Build the daily SQLite database from a local SPY CSV.
     cmds:
       - >-
-        uv run --locked build_database.py --spy-csv {{.SPY_CSV | shellQuote}}
+        uv run --locked python -m dealer_gamma.build_database --spy-csv {{.SPY_CSV | shellQuote}}
         --spy-input-url {{.SPY_INPUT_URL | shellQuote}} --output {{.DATABASE | shellQuote}}
 
   run:fit:
     desc: Fit the model on the calibration period and write the parameters as JSON.
     cmds:
       - >-
-        uv run --locked calibrate_model.py --database {{.DATABASE | shellQuote}} fit
+        uv run --locked python -m dealer_gamma.calibrate_model --database {{.DATABASE | shellQuote}} fit
         --output data/local/model/calibrated_parameters.json
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
@@ -41,7 +41,7 @@ tasks:
     desc: Validate the model on the held-out period and write a JSON report.
     cmds:
       - >-
-        uv run --locked calibrate_model.py --database {{.DATABASE | shellQuote}} validate
+        uv run --locked python -m dealer_gamma.calibrate_model --database {{.DATABASE | shellQuote}} validate
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
   run:notebook:
