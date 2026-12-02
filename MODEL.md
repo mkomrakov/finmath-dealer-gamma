@@ -24,8 +24,8 @@ The baseline, `baseline_config()` in `src/dealer_gamma/market_model.py`, has 340
 | --- | ---: | --- | --- |
 | Kirman crowd | 100 | Holds $+T_c$ shares when optimistic and $-T_c$ when pessimistic. Switches at rate $\varepsilon + h x_{\text{other}}$, where $x_{\text{other}}$ is the share on the other side, simulated exactly (Gillespie) between sessions. | Its own state, the previous close's optimist share, $T_c$ |
 | Fundamentalist | 40 | Order $a_i(\hat V_i - p)$, clipped so the position stays within the limits: $E \times \min(\text{leverage}, \text{ES budget} / \text{ES}) / p$ on each side, with equity $E$, and a short limit. | $p$, past returns, volatility, its private estimate $\hat V_i = V^* + \eta_i$, $\eta_i \sim N(0, 1)$ in dollars, and both sides' ES |
-| Chartist | 40 | Order $b \operatorname{sign}(p_{t-1} - p_{t-1-\tau})$, $\tau = 5$. | $p$ and past returns |
-| Noise trader | 40 | Order $z \, \sigma_{\text{flow}} / \sqrt{40}$, $z \sim N(0, 1)$. | $\sigma_{\text{flow}}$ |
+| Chartist | 40 | Order $b \mathrm{sign}(p_{t-1} - p_{t-1-\tau})$, $\tau = 5$. | $p$ and past returns |
+| Noise trader | 40 | Order $z \sigma_{\text{flow}} / \sqrt{40}$, $z \sim N(0, 1)$. | $\sigma_{\text{flow}}$ |
 | Option dealer | 40 | Holds $n$ calls on his own contract and the stock position $-n \Delta$. Calls are priced and hedged with Leland's volatility $\sigma^2 (1 \pm Le)$. | $p$, volatility, his contract |
 | Market maker | 40 | Quotes $m - s/2 - \lambda I$ and $m + s/2 - \lambda I$ around the reference price $m$. Withdraws a side at the inventory limit. | The reference price and his own inventory |
 | HFT | 40 | Quotes like a market maker with a narrower spread and a tighter limit. Cancels both sides when the last session's net flow exceeded the market makers' depth at the touch. | The reference price, the market makers' touch and the net flow of the session that just closed |
@@ -42,7 +42,7 @@ All decisions of a session use the snapshot of the previous close, so they are s
 2. Expiring dealer contracts settle at $p$ and roll into new 30-session at-the-money calls. Expiries are staggered across dealers.
 3. Takers send orders. Each dealer sends his hedge curve $D_j(S) = -n_j \Delta_j(S) - \text{shares}_j$, fixed from the snapshot.
 4. The exchange solves for the clearing price at which the curves, the other orders and the impact rule agree:
-   $\log S = \log P_{t-1} + \lambda R(Q(S))$, where $Q$ is the net order and $R(Q) = Q - \operatorname{clip}(Q, -\text{bid depth}, \text{ask depth})$ is what the standing book cannot absorb. The map is continuous: the book is the one set at the previous close, $R$ is piecewise linear, delta is continuous with at least one session to expiry, and the impact rule is continuous. The search starts at $P_{t-1}$ and moves the way the net order pushes the price, keeping the first sign change; bisection then runs to $10^{-12}$ in logs. The executed price must match the solution to $10^{-9}$, or the run stops.
+   $\log S = \log P_{t-1} + \lambda R(Q(S))$, where $Q$ is the net order and $R(Q) = Q - \mathrm{clip}(Q, -\text{bid depth}, \text{ask depth})$ is what the standing book cannot absorb. The map is continuous: the book is the one set at the previous close, $R$ is piecewise linear, delta is continuous with at least one session to expiry, and the impact rule is continuous. The search starts at $P_{t-1}$ and moves the way the net order pushes the price, keeping the first sign change; bisection then runs to $10^{-12}$ in logs. The executed price must match the solution to $10^{-9}$, or the run stops.
    When $\lambda \sum_{\text{short}} \lvert n_j \rvert \varphi(0) / (\sigma_j \sqrt{\tau_j}) < 1$ the excess is strictly increasing and the root unique. Otherwise several roots are possible: the price stops at the first one on its way, and when that branch vanishes it jumps, as expected beyond $g_{\text{crit}}$. Each record marks whether the session was certified unique.
 5. Execution at that price, trade by trade: opposite orders cross at $p$ for $\min(B, A)$ shares, pro rata. The net remainder walks the standing quotes, best price first; equal prices fill pro rata by size. The clearing account takes what is left at $P_t = P_{t-1} e^{\lambda R}$, with $\lambda = 0.001$ per share in logs. Takers pay 0.10% of notional; makers pay no fee.
 6. The crowd switches by Gillespie until the next session. Makers quote around $P_t$ from their new inventories, then the HFTs quote. The public price $p_t$ is the mid of the touch, or $P_t$ when a side is empty.
@@ -71,7 +71,7 @@ The CSV keeps the reference price, best bid and ask, mid, public price, last tra
 ## Deviations from the reference models
 
 - The crowd switches in continuous time between sessions. A daily Bernoulli switch with probability $1 - e^{-\text{rate}}$ spent 0.4% of time at the extremes against the 92% of $\mathrm{Beta}(\alpha, \alpha)$; Gillespie gives 92.4%.
-- The crowd starts from its stationary law, $x_0 \sim \mathrm{Beta}(\alpha, \alpha)$. With $\varepsilon = 0.0005$, $e^{-2 \varepsilon \cdot 200} \approx 82\%$ of an initial deviation would survive the burn-in. `task check` tests the optimist count at session 200 against the chain's exact stationary law with a Kolmogorov-Smirnov test.
+- The crowd starts from its stationary law, $x_0 \sim \mathrm{Beta}(\alpha, \alpha)$. With $\varepsilon = 0.0005$, $e^{-2 \varepsilon \cdot 200} \approx 0.82$ of an initial deviation would survive the burn-in. `task check` tests the optimist count at session 200 against the chain's exact stationary law with a Kolmogorov-Smirnov test.
 - Impact is linear in logs, not in prices.
 - The news standard deviation is the one of reference A. With SPY's daily volatility (0.0136) and fundamentalists closing 20% of the gap per session, returns had a strongly positive lag-1 correlation.
 - The option rate is the mean DGS3MO rate, used as a continuous rate.
@@ -115,7 +115,7 @@ Hedging at the session's own price restores the reference sign. A one-session la
 
 ## Calibration and validation
 
-The fit uses daily SPY returns from 2018-2022 with the baseline (half the dealers long) and same-session hedging. For each grid candidate, it averages annualized volatility and the lag-1 correlation of absolute returns over seeds 1100-1105. It minimizes the squared relative volatility error plus the squared correlation error. The grids are $\sigma_{\text{flow}} \in \{1, 2, 3, 4, 6, 8, 11, 15\}$ and $T_c \in \{0.5, 1, 1.5, 2, 2.5, 3, 4, 5\}$; the search then tests midpoints next to the best coarse candidate. `calibrated_parameters.json` records the estimates, the grids, whether the best value lies on a grid edge, the seeds and the input checksums.
+The fit uses daily SPY returns from 2018-2022 with the baseline (half the dealers long) and same-session hedging. For each grid candidate, it averages annualized volatility and the lag-1 correlation of absolute returns over seeds 1100-1105. It minimizes the squared relative volatility error plus the squared correlation error. The grids are $\sigma_{\text{flow}} \in \lbrace 1, 2, 3, 4, 6, 8, 11, 15 \rbrace$ and $T_c \in \lbrace 0.5, 1, 1.5, 2, 2.5, 3, 4, 5 \rbrace$; the search then tests midpoints next to the best coarse candidate. `calibrated_parameters.json` records the estimates, the grids, whether the best value lies on a grid edge, the seeds and the input checksums.
 
 Validation runs 40 fresh seeds, 2100-2139, and keeps the first 502 returns after burn-in to match the 2023-2024 sample. A statistic matches when its historical value lies inside the central 95% of the simulated values. A Gaussian sample of the same length, mean and variance, 40 times, gives the benchmark interval. Kurtosis above 3 is descriptive only.
 
@@ -133,7 +133,7 @@ The search tested 72 candidates. The best values are $\sigma_{\text{flow}} = 7$ 
 | $\rho_{20}(\lvert r \rvert)$ | 0.191 | 0.106 |
 | $\rho_1(r)$ | -0.158 | +0.094 |
 | Kurtosis | 14.19 | 56.49 |
-| Leverage $\operatorname{Corr}(r_t, \lvert r_{t+1} \rvert)$ | -0.122 | -0.094 |
+| Leverage $\mathrm{Corr}(r_t, \lvert r_{t+1} \rvert)$ | -0.122 | -0.094 |
 
 ### Validation, 2023-2024
 
