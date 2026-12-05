@@ -27,7 +27,7 @@ task hypotheses
 task run:notebook
 ```
 
-`task check` behaviour checks and the two reference experiments. `task hypotheses` tests the preregistered hypotheses H1-H3 and the sensitivity grid; it needs the `analysis` dependency group (SciPy). The simulator and calibration use only the standard library.
+`task check` runs the behaviour checks and the two reference experiments. `task hypotheses` tests the preregistered hypotheses H1–H3 and repeats H1 across five book sizes. It uses SciPy from the `analysis` dependency group. The simulator and calibration use only the standard library.
 
 Use `DATABASE=path/to/file.sqlite3` to choose another database for the build, fit, or validation. To use another SPY CSV, set `SPY_CSV` to its path and `SPY_INPUT_URL` to its source URL. `task run:notebook` opens the notebook in JupyterLab.
 
@@ -51,7 +51,7 @@ Keep daily SPY prices and returns in your local database. See the [Yahoo Terms o
 
 The model is the `dealer_gamma` package in `src/`. Its command-line modules use only the Python 3.14 standard library. Run `uv sync` to create the environment and install the package in editable mode. uv installs Python 3.14 if needed. [uv documentation](https://docs.astral.sh/uv/)
 
-Use a `Date` column with ISO dates and an `Adj Close` column with prices adjusted for cash dividends and splits. The example downloads the Yahoo Finance CSV used for the snapshot.
+Use a `Date` column with ISO dates and an `Adj Close` column with prices adjusted for cash dividends and splits. The builder checks every 2018–2024 trading date against the NYSE Arca calendar, including early closes. The example downloads the Yahoo Finance CSV used for the snapshot.
 
 ```sh
 mkdir -p data/local
@@ -73,7 +73,9 @@ uv run python -m dealer_gamma.market_model --seed 4200 --long-fraction 0.5 \
   --output data/local/model/baseline.csv
 ```
 
-Each CSV row keeps the reference price `reference_price`, the touch (`best_bid`, `best_ask`, `mid`), the public price `price`, `last_trade_price` and the takers' `vwap` apart, with the volumes crossed, filled from the book and cleared. It also gives volatility, the bid and ask of a new 30-session ATM call, dealer gamma, the local feedback gain, fees, and whether the clearing root was certified unique. Then come `<group>_order`, `<group>_shares`, and `<group>_cash` for each agent group in configuration order (`fundamental`, `chartist`, `noise`, `crowd`, `dealer`, `maker`, `hft` in the baseline), for `external` orders and for the `clearing` account. Empty cells mark undefined values, such as the mid of a one-sided book. Select `in_analysis = 1` to skip burn-in. Add `--shock-step 601 --sell-quantity 25` to sell 25 shares in session 601.
+Each CSV row records the reference price, the closing touch (`best_bid`, `best_ask`, `mid`), the public price, the last trade price and the takers' VWAP. It reports taker volume crossed, filled from the book and cleared. `maker_crossed_volume` records shares matched between makers at the close. The remaining fields give volatility, the bid and ask of a new 30-session ATM call, dealer gamma, the local feedback gain, fees, and whether the clearing root was certified unique.
+
+The CSV also gives `<group>_order`, `<group>_shares` and `<group>_cash` for each agent group, external orders and the clearing account. Empty cells mark undefined values, such as the mid of a one-sided book. Select `in_analysis = 1` to skip burn-in. Add `--shock-step 601 --sell-quantity 25` to sell 25 shares in session 601.
 
 ## Configure the market
 
@@ -121,9 +123,10 @@ The fit writes `calibrated_parameters.json` at the repository root. Validation r
 
 ## Read the research notebook
 
-`research.ipynb` loads and prepares the data, explores returns, fits and validates the model, and runs the dealer gamma experiment. It uses the same simulation and fitting code as the command line and checks the fit against `calibrated_parameters.json`. If the archived SPY CSV is missing, the notebook downloads it to `data/local/`. It builds `data/local/calibration.sqlite3`. The `notebook` dependency group includes Jupyter and matplotlib; the `analysis` group adds SciPy for the hypothesis tests.
+`research.ipynb` loads and prepares the data, explores returns, fits and validates the model, and runs the dealer gamma experiment. It uses the same simulation and fitting code as the command line and checks the fit against `calibrated_parameters.json`. If the archived SPY CSV is missing, the notebook downloads it to `data/local/`. It builds `data/local/calibration.sqlite3`. The `notebook` dependency group includes Jupyter and Matplotlib. The `analysis` group adds SciPy for the hypothesis tests.
 
 ```sh
+task hypotheses -- --compare-timing
 uv sync --group notebook --group analysis
 uv run --group notebook --group analysis jupyter lab research.ipynb
 ```
@@ -159,4 +162,5 @@ The starting risk-free rate for option pricing is the mean of all available DGS3
 ## Sources
 
 - Yahoo Finance supplies daily adjusted closes for SPY. The database records the archive and its checksum. [SPY historical data](https://finance.yahoo.com/quote/SPY/history/)
+- NYSE Group publishes the trading calendar for NYSE Arca. [2018–2020 holidays](https://ir.theice.com/press/news-details/2017/NYSE-Group-Announces-2018-2019-and-2020-Holiday-and-Early-Closings-Calendar/default.aspx), [2021 holidays](https://ir.theice.com/press/news-details/2018/NYSE-Group-Announces-2019-2020-and-2021-Holiday-and-Early-Closings-Calendar/default.aspx), [2022–2024 holidays](https://s2.q4cdn.com/154085107/files/doc_news/NYSE-Group-Announces-2022-2023-and-2024-Holiday-and-Early-Closings-Calendar-2021.pdf), [December 5, 2018 closure](https://ir.theice.com/press/news-details/2018/New-York-Stock-Exchange-to-Honor-President-George-H-W-Bush/default.aspx)
 - DGS3MO is the market yield on U.S. Treasury securities at 3-month constant maturity. The Board of Governors of the Federal Reserve System publishes the series. It is in the public domain. Retrieved from FRED on 2026-11-27. [FRED series](https://fred.stlouisfed.org/series/DGS3MO)

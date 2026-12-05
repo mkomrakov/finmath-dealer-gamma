@@ -3,11 +3,36 @@
 import math
 import unittest
 
-from dealer_gamma.exchange import EMPTY_TOUCH, Quote, best_touch, book_residual, execute, solve_clearing
+from dealer_gamma.exchange import EMPTY_TOUCH, Quote, best_touch, book_residual, execute, solve_clearing, uncross_book
 from dealer_gamma.market_model import LinearImpact
 
 
 IMPACT = LinearImpact(0.001)
+
+
+class ClosingBookTests(unittest.TestCase):
+    def test_crosses_best_quotes_pro_rata_and_keeps_remaining_depth(self):
+        quotes = [Quote(103.0, 3.0, 104.0, 1.0), Quote(103.0, 1.0, 105.0, 1.0),
+                  Quote(102.0, 2.0, 104.0, 1.0), Quote(99.0, 1.0, 101.0, 2.0)]
+        close = uncross_book(quotes)
+        self.assertEqual(close.volume, 2.0)
+        self.assertEqual(close.last_price, 102.0)
+        self.assertEqual([(fill.account, fill.quantity) for fill in close.fills],
+                         [(0, 1.5), (1, 0.5), (3, -2.0)])
+        self.assertTrue(all(fill.is_maker and fill.price == 102.0 for fill in close.fills))
+        self.assertEqual([quote.bid_size for quote in close.quotes], [1.5, 0.5, 2.0, 1.0])
+        self.assertEqual([quote.ask_size for quote in close.quotes], [1.0, 1.0, 1.0, 0.0])
+        self.assertEqual((close.touch.bid, close.touch.ask), (103.0, 104.0))
+
+    def test_stops_at_a_locked_price_after_trading_across_levels(self):
+        quotes = [Quote(105.0, 2.0, 106.0, 0.0), Quote(104.0, 2.0, 106.0, 0.0),
+                  Quote(98.0, 0.0, 101.0, 1.0), Quote(98.0, 0.0, 104.0, 2.0)]
+        close = uncross_book(quotes)
+        self.assertEqual(close.volume, 2.0)
+        self.assertEqual(close.last_price, 104.5)
+        self.assertEqual((close.touch.bid, close.touch.ask), (104.0, 104.0))
+        self.assertEqual((close.touch.bid_size, close.touch.ask_size), (2.0, 1.0))
+        self.assertEqual(uncross_book(close.quotes).fills, ())
 
 
 def run(orders, quotes=(), cross=100.0, reference=100.0):

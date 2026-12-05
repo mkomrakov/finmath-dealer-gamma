@@ -23,7 +23,7 @@ delta is continuous with at least one session to expiry, and both impact rules a
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 
 
@@ -74,6 +74,54 @@ class Fill:
     quantity: float
     price: float
     venue: str
+
+
+@dataclass(frozen=True, slots=True)
+class ClosingBook:
+    quotes: tuple[Quote, ...]
+    touch: Touch
+    fills: tuple[Fill, ...] = ()
+    volume: float = 0.0
+    last_price: float | None = None
+
+
+def uncross_book(quotes: Sequence[Quote]) -> ClosingBook:
+    """Match crossing maker quotes by price, with pro rata fills at each level."""
+    touch = best_touch(quotes)
+    if touch.bid is None or touch.ask is None or touch.bid <= touch.ask:
+        return ClosingBook(tuple(quotes), touch)
+
+    bids = iter(_levels(quotes, -1))
+    asks = iter(_levels(quotes, 1))
+    bid = next(bids, None)
+    ask = next(asks, None)
+    bid_sizes = [quote.bid_size for quote in quotes]
+    ask_sizes = [quote.ask_size for quote in quotes]
+    fills = []
+    volume = 0.0
+    last_price = None
+    while bid is not None and ask is not None and bid[0] > ask[0]:
+        bid_price, buyers = bid
+        ask_price, sellers = ask
+        buy_size = math.fsum(bid_sizes[index] for index, _ in buyers)
+        sell_size = math.fsum(ask_sizes[index] for index, _ in sellers)
+        crossed = min(buy_size, sell_size)
+        last_price = (bid_price + ask_price) / 2
+        for side, level, sizes, total in ((1, buyers, bid_sizes, buy_size), (-1, sellers, ask_sizes, sell_size)):
+            ratio = crossed / total
+            for index, _ in level:
+                taken = sizes[index] * ratio
+                sizes[index] -= taken
+                fills.append(Fill(index, True, side * taken, last_price, "maker_cross"))
+        volume += crossed
+        if crossed == buy_size:
+            bid = next(bids, None)
+        if crossed == sell_size:
+            ask = next(asks, None)
+
+    standing = tuple(replace(quote, bid_size=bid_size, ask_size=ask_size)
+                     for quote, bid_size, ask_size in zip(quotes, bid_sizes, ask_sizes))
+    return ClosingBook(standing, best_touch(standing), tuple(fills), volume, last_price)
 
 
 @dataclass(frozen=True, slots=True)

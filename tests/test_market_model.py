@@ -181,11 +181,14 @@ class BuilderTests(unittest.TestCase):
         self.assertTrue(all(isinstance(agent, HighFrequencyTrader) for agent in high_frequency_traders().agents))
 
     def test_dealers_split_sides_and_stagger_expiries(self):
-        group = dealers(40, long_fraction=0.25, total_units=40.0, option_term=30)
-        self.assertEqual(sum(agent.is_long for agent in group.agents), 10)
-        self.assertTrue(all(abs(agent.option_units) == 1.0 for agent in group.agents))
-        terms = [agent.initial_term for agent in group.agents if agent.is_long]
-        self.assertEqual(terms, [30, 27, 24, 21, 18, 15, 12, 9, 6, 3])
+        initial_terms = {agent.key: agent.initial_term for agent in dealers(40, long_fraction=0.0).agents}
+        self.assertEqual(set(initial_terms.values()), set(range(1, 31)))
+        for long_count in (0, 10, 20, 30, 40):
+            with self.subTest(long_count=long_count):
+                group = dealers(40, long_fraction=long_count / 40, total_units=40.0, option_term=30)
+                self.assertEqual(sum(agent.is_long for agent in group.agents), long_count)
+                self.assertTrue(all(abs(agent.option_units) == 1.0 for agent in group.agents))
+                self.assertEqual({agent.key: agent.initial_term for agent in group.agents}, initial_terms)
         self.assertEqual({agent.initial_term for agent in dealers(4, stagger=False).agents}, {30})
         with self.assertRaisesRegex(ValueError, "whole number"):
             dealers(40, long_fraction=0.33)
@@ -238,6 +241,15 @@ class SimulationTests(unittest.TestCase):
             self.assertAlmostEqual(record.total_cash(), 0.0, places=6)
         self.assertEqual(record.external.shares, -20.0)
 
+    def test_closing_maker_crosses_leave_an_uncrossed_book(self):
+        history = run(BASE, steps=220)
+        self.assertTrue(any(record.maker_crossed_volume > 0 for record in history))
+        for record in history:
+            if record.best_bid is not None and record.best_ask is not None:
+                self.assertLessEqual(record.best_bid, record.best_ask)
+            self.assertAlmostEqual(record.total_shares(), 0.0, places=8)
+            self.assertAlmostEqual(record.total_cash(), 0.0, places=6)
+
     def test_the_same_seed_gives_the_same_run(self):
         self.assertEqual(run(BASE, steps=40), run(BASE, steps=40))
         self.assertNotEqual(run(BASE, steps=40, seed=4)[-1].price, run(BASE, steps=40)[-1].price)
@@ -257,6 +269,13 @@ class SimulationTests(unittest.TestCase):
         noisy = base.with_group(AgentGroup("gamblers", [Gambler(draws=7)]))
         for a, b in zip(run(quiet), run(noisy)):
             self.assertEqual(a.price, b.price)
+
+    def test_removing_noise_traders_preserves_news_and_crowd_paths(self):
+        baseline = run(BASE, seed=7)
+        without_noise = run(BASE.without_group("noise"), seed=7)
+        self.assertEqual([r.fundamental_value for r in baseline], [r.fundamental_value for r in without_noise])
+        self.assertEqual([r.optimist_share for r in baseline], [r.optimist_share for r in without_noise])
+        self.assertNotEqual([r.price for r in baseline], [r.price for r in without_noise])
 
     def test_fundamentalists_bring_the_price_back_to_a_fixed_value(self):
         group = fundamentalists(40, total_strength=5.0, signal_std=0.0)

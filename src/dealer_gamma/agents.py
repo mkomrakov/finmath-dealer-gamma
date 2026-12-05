@@ -464,9 +464,10 @@ def kirman_crowd(count=KIRMAN_COUNT, *, switching=0.0005, herding=0.8, name="cro
 
 def dealers(count=DEALER_COUNT, *, long_fraction=0.5, total_units=40.0, option_term=30, stagger=True,
             name="dealer", **fields):
-    """Return dealers, long first, holding ``total_units`` calls in all
+    """Return a dealer group with ``total_units`` gross call units.
 
-    With ``stagger`` the first contracts on each side have terms spread evenly over ``option_term`` so that expires do not coincide
+    With ``stagger`` the initial terms span the option term. Each dealer keeps
+    the same expiry schedule when the fraction of long positions changes.
     """
     if count < 1 or total_units <= 0:
         raise ValueError("Use a positive count and positive total option units.")
@@ -477,11 +478,12 @@ def dealers(count=DEALER_COUNT, *, long_fraction=0.5, total_units=40.0, option_t
         raise ValueError("The long fraction must give a whole number of dealers.")
     units = total_units / count
     agents = []
-    for side_count, sign, offset in ((long_count, 1.0, 0), (count - long_count, -1.0, long_count)):
-        for i in range(side_count):
-            term = option_term - (i * option_term) // side_count if stagger else option_term
-            agents.append(Dealer(option_units=sign * units, initial_term=term, key=f"{name}-{offset + i:03d}",
-                                 **fields))
+    for index in range(count):
+        term = option_term - (index * option_term) // count if stagger else option_term
+        # Spread the long positions across the fixed schedule.
+        is_long = (index + 1) * long_count // count > index * long_count // count
+        agents.append(Dealer(option_units=units if is_long else -units, initial_term=term,
+                             key=f"{name}-{index:03d}", **fields))
     return AgentGroup(name, agents)
 
 

@@ -6,9 +6,9 @@ H3 uses two disjoint sets of 40 seeds
 The Holm correction at 5% covers the three primary p-values only, Shapiro-Wilk, Wilcoxon and the sensitivity grid are diagnostics
 Needs the ``analysis`` dependency group (SciPy)
 
-The confirmatory seeds (7000-7239) are fresh: the pilot seeds 3000-3039, 4000-4039 and 5000-5039 were used for
-the lagged-hedge pilot and for ``--compare-timing``, which measures how much of the short-minus-long volatility
-spread the one-session hedge lag changes, on the same seeds, parameters and book sizes
+The hypothesis tests use the preregistered seeds (7000-7239). The lagged-hedge pilot used seeds 3000-3039,
+4000-4039 and 5000-5039. ``--compare-timing`` uses the pilot's paired seeds to measure how much the hedge lag
+changes the short-minus-long volatility spread at each book size, with the same parameters for both timings.
 """
 
 import argparse

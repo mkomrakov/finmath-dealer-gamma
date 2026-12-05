@@ -2,10 +2,10 @@
 """Build the SQLite database for the dealer gamma project"""
 
 import argparse
-from collections import Counter, deque
+from collections import deque
 from contextlib import closing
 import csv
-from datetime import date
+from datetime import date, timedelta
 from hashlib import sha256
 import io
 import math
@@ -26,7 +26,16 @@ PERIODS = (
     ("calibration", "2018-01-01", "2022-12-31"),
     ("validation", "2023-01-01", "2024-12-31"),
 )
-SPY_SESSIONS = {2018: 251, 2019: 252, 2020: 253, 2021: 252, 2022: 251, 2023: 250, 2024: 252}
+# NYSE Arca full weekday closures during the study period, including December 5, 2018.
+SPY_FULL_CLOSURES = frozenset(map(date.fromisoformat, """
+2018-01-01 2018-01-15 2018-02-19 2018-03-30 2018-05-28 2018-07-04 2018-09-03 2018-11-22 2018-12-05 2018-12-25
+2019-01-01 2019-01-21 2019-02-18 2019-04-19 2019-05-27 2019-07-04 2019-09-02 2019-11-28 2019-12-25
+2020-01-01 2020-01-20 2020-02-17 2020-04-10 2020-05-25 2020-07-03 2020-09-07 2020-11-26 2020-12-25
+2021-01-01 2021-01-18 2021-02-15 2021-04-02 2021-05-31 2021-07-05 2021-09-06 2021-11-25 2021-12-24
+2022-01-17 2022-02-21 2022-04-15 2022-05-30 2022-06-20 2022-07-04 2022-09-05 2022-11-24 2022-12-26
+2023-01-02 2023-01-16 2023-02-20 2023-04-07 2023-05-29 2023-06-19 2023-07-04 2023-09-04 2023-11-23 2023-12-25
+2024-01-01 2024-01-15 2024-02-19 2024-03-29 2024-05-27 2024-06-19 2024-07-04 2024-09-02 2024-11-28 2024-12-25
+""".split()))
 TRADING_DAYS_PER_YEAR = 252
 VOLATILITY_WINDOW = 20
 
@@ -68,11 +77,26 @@ def read_series(path, date_column, value_column, *, allow_missing=False):
     return sorted(observations.items()), sha256(raw_csv).hexdigest()
 
 
-def spy_metrics(observations):
-    counts = Counter(day.year for day, _ in observations)
-    if counts != SPY_SESSIONS:
-        raise ValueError(f"SPY session counts are {dict(counts)}. Expected {SPY_SESSIONS}.")
+def spy_session_dates():
+    """Return all SPY trading dates in the study period, including early closes."""
+    start = date.fromisoformat(PERIODS[0][1])
+    end = date.fromisoformat(PERIODS[-1][2])
+    dates = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
+    return {day for day in dates if day.weekday() < 5 and day not in SPY_FULL_CLOSURES}
 
+
+def validate_spy_sessions(observations):
+    observed = {day for day, _ in observations}
+    expected = spy_session_dates()
+    if observed != expected:
+        missing = ", ".join(map(str, sorted(expected - observed))) or "none"
+        unexpected = ", ".join(map(str, sorted(observed - expected))) or "none"
+        raise ValueError(f"SPY trading dates do not match the NYSE Arca calendar. "
+                         f"Missing: {missing}. Unexpected: {unexpected}.")
+
+
+def spy_metrics(observations):
+    validate_spy_sessions(observations)
     annualization_factor = math.sqrt(TRADING_DAYS_PER_YEAR)
     daily = []
     window = deque(maxlen=VOLATILITY_WINDOW)

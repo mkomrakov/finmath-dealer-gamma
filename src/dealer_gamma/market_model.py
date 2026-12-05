@@ -10,7 +10,8 @@ One session, all decisions simultaneous
    impact rule agree, with ``"previous_close"`` he hedges at p, one session late, for comparison
 3. ``exchange.execute`` crosses the orders at p, walks the residual through the book that stood at the close,
    and gives what is left to the clearing account at P*exp(lambda R)
-4. Makers set the next book from their new inventories, the public price is the mid of its touch, or P when a side is empty
+4. Makers quote from their new inventories. Crossing quotes trade before the exchange publishes the next book.
+   The public price is the mid of the remaining touch, or P when a side is empty.
 """
 
 import argparse
@@ -30,7 +31,7 @@ from .agents import (
     HFTView, HighFrequencyTrader, KirmanTrader, MakerView, PublicView, View, chartists, dealers, fundamentalists,
     high_frequency_traders, kirman_crowd, market_makers, noise_traders, Agent, MarketMaker,
 )
-from .exchange import EMPTY_TOUCH, best_touch, book_residual, execute, solve_clearing
+from .exchange import EMPTY_TOUCH, best_touch, book_residual, execute, solve_clearing, uncross_book
 from .facts import kirman_alpha
 from .pricing import TRADING_DAYS, european_call, leland_volatility
 from .risk import side_expected_shortfall
@@ -244,6 +245,7 @@ class MarketStep:
     groups: dict[str, GroupStep] = field(compare=True)
     external: GroupStep = GroupStep(0.0, 0.0, 0.0)
     clearing: GroupStep = GroupStep(0.0, 0.0, 0.0)
+    maker_crossed_volume: float = 0.0
 
     def total_shares(self):
         return math.fsum([*(group.shares for group in self.groups.values()), self.external.shares,
@@ -350,16 +352,21 @@ def simulate(parameters, *, seed, config: MarketConfig | None=None, steps=TOTAL_
     flow = 0.0
     sentiment = _optimist_share(crowd)
 
-    def closing_book(step, reference_price, net_flow):
+    def closing_book(step, reference_price, net_flow, traded):
         maker_view = MakerView(step=step, reference_price=reference_price)
         slow = [maker.quote(maker_view) for maker in market_makers_]
         slow_touch = best_touch(slow) if slow else EMPTY_TOUCH
         fast_view = HFTView(step=step, reference_price=reference_price, touch=slow_touch, flow=net_flow)
         fast = [maker.quote(fast_view) for maker in fast_makers]
         quotes = {id(maker): quote for maker, quote in zip(market_makers_ + fast_makers, slow + fast)}
-        return [quotes[id(maker)] for maker in makers]
+        close = uncross_book([quotes[id(maker)] for maker in makers])
+        for fill in close.fills:
+            maker = makers[fill.account]
+            maker.trade(fill.quantity, fill.price)
+            traded[id(maker)].append(fill.quantity)
+        return close
 
-    book = closing_book(0, reference, flow)
+    book = closing_book(0, reference, flow, {id(maker): [] for maker in makers}).quotes
 
     for step in range(1, steps + 1):
         log_value += parameters.fundamental_drift_daily + parameters.fundamental_news_std_daily * news.gauss(0, 1)
@@ -465,8 +472,8 @@ def simulate(parameters, *, seed, config: MarketConfig | None=None, steps=TOTAL_
         flow = math.fsum(orders + [external])
         crowd_interaction(crowd, meetings)
         sentiment = _optimist_share(crowd)
-        book = closing_book(step, reference, flow)
-        touch = best_touch(book)
+        close = closing_book(step, reference, flow, traded)
+        book, touch = close.quotes, close.touch
         mid = touch.mid
         new_price = mid if mid is not None else reference
         log_return = math.log(new_price / price)
@@ -490,8 +497,9 @@ def simulate(parameters, *, seed, config: MarketConfig | None=None, steps=TOTAL_
 
         yield MarketStep(
             step=step, reference_price=reference, best_bid=touch.bid, best_ask=touch.ask, mid=mid, price=price,
-            last_trade_price=execution.last_price, vwap=execution.vwap, crossed_volume=execution.crossed_volume,
-            book_volume=execution.book_volume, clearing_volume=execution.clearing_volume, taker_flow=flow,
+            last_trade_price=close.last_price if close.last_price is not None else execution.last_price,
+            vwap=execution.vwap, crossed_volume=execution.crossed_volume, book_volume=execution.book_volume,
+            clearing_volume=execution.clearing_volume, maker_crossed_volume=close.volume, taker_flow=flow,
             external_order=external, optimist_share=sentiment, fundamental_value=value, log_return=log_return,
             annualized_volatility=volatility, atm_bid=atm_bid, atm_ask=atm_ask, dealer_option_units=net_options,
             dealer_gamma=dealer_gamma,
