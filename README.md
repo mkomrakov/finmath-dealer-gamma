@@ -24,10 +24,11 @@ task run:fit
 task run:validate
 task check
 task hypotheses
+task hypotheses -- --compare-timing
 task run:notebook
 ```
 
-`task check` runs the behaviour checks and the two reference experiments. `task hypotheses` tests the preregistered hypotheses H1–H3 and repeats H1 across five book sizes. It uses SciPy from the `analysis` dependency group. The simulator and calibration use only the standard library.
+`task check` runs the behaviour checks and the two reference experiments. `task hypotheses` tests the preregistered hypotheses H1–H3 and repeats H1 across five book sizes. `task hypotheses -- --compare-timing` compares same-session and lagged hedging and writes `data/local/model/hedge_timing.json`, which the notebook reads. Both use SciPy from the `analysis` dependency group. The simulator and calibration use only the standard library.
 
 Use `DATABASE=path/to/file.sqlite3` to choose another database for the build, fit, or validation. To use another SPY CSV, set `SPY_CSV` to its path and `SPY_INPUT_URL` to its source URL. `task run:notebook` opens the notebook in JupyterLab.
 
@@ -124,6 +125,8 @@ The fit writes `calibrated_parameters.json` at the repository root. Validation r
 ## Read the research notebook
 
 `research.ipynb` loads and prepares the data, explores returns, fits and validates the model, and runs the dealer gamma experiment. It uses the same simulation and fitting code as the command line and checks the fit against `calibrated_parameters.json`. If the archived SPY CSV is missing, the notebook downloads it to `data/local/`. It builds `data/local/calibration.sqlite3`. The `notebook` dependency group includes Jupyter and Matplotlib. The `analysis` group adds SciPy for the hypothesis tests.
+
+Section 8.1 of the notebook reads the hedge timing report `data/local/model/hedge_timing.json`. Create it with `task hypotheses -- --compare-timing` before you open the notebook.
 
 ```sh
 task hypotheses -- --compare-timing

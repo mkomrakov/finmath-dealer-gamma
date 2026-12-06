@@ -4,7 +4,7 @@ The model asks how the side of the option dealers' gamma affects stock volatilit
 
 ## Preregistered hypotheses
 
-The hypotheses, tests and seeds below were set before the original confirmatory runs. The metric is the annualized realized volatility of the public price over the 1,200 sessions after a 200-session burn-in. Every configuration has 40 replications. The Holm correction at $\alpha = 0.05$ covers the three primary p-values. `task hypotheses` runs the tests and writes `data/local/model/hypotheses.json`.
+The hypotheses, tests and seeds below are fixed before the confirmatory runs. Changes made to the model after the original confirmatory run are listed in [Deviations from the preregistration](#deviations-from-the-preregistration). The metric is the annualized realized volatility of the public price over the 1,200 sessions after a 200-session burn-in. Every configuration has 40 replications. The Holm correction at $\alpha = 0.05$ covers the three primary p-values. `task hypotheses` runs the tests and writes `data/local/model/hypotheses.json`.
 
 | | Hypothesis | Primary test | Effect size | Seeds |
 | --- | --- | --- | --- | --- |
@@ -15,6 +15,17 @@ The hypotheses, tests and seeds below were set before the original confirmatory 
 Diagnostics outside the correction: Shapiro-Wilk on the H1 differences and a one-sided Wilcoxon signed-rank test as a robustness check. Sensitivity: the H1 effect at 0.5, 1, 2, 3 and 4 option units per dealer, on the same 40 seed pairs.
 
 A result against the stated direction is reported as a result. The hypotheses do not change after the runs.
+
+## Deviations from the preregistration
+
+The original confirmatory run used the model at commit `1e0fd63`. Code review then led to these changes before the rerun:
+
+1. Crossing maker quotes trade at the close (`exchange.uncross_book`). After these trades, the public price is the mid of the remaining touch when both sides have quotes, and the clearing reference price $P_t$ otherwise.
+2. Each dealer keeps one expiry schedule at every long fraction, and the long positions are spread across that fixed schedule (`agents.dealers`). Before, the long dealers came first and expiries were staggered within each side.
+3. The fit was repeated on the changed model: $\sigma_{\text{flow}}$ 7 → 6 shares, $T_c$ 2.5 → 2.25 shares, loss $4.4 \cdot 10^{-4}$ → $3.29 \cdot 10^{-3}$.
+4. The SPY import checks every date against the NYSE Arca calendar instead of the number of sessions per year. The input data and their checksums are unchanged.
+
+The hypotheses, primary tests, effect sizes, metric, burn-in, analysis window, Holm correction and seed ranges (7000-7039, 7100-7139, 7200-7239) did not change. Neither did the decisions: H1 and H2 reject H0, H3 does not. [Hypotheses](#hypotheses-task-hypotheses) reports both runs.
 
 ## Agents
 
@@ -174,6 +185,29 @@ The market checks use seeds 6000-6039. The checks matched their expected outcome
 The burn-in check first compared the crowd with $\mathrm{Beta}(\alpha, \alpha)$ and failed (KS 0.5). Beta is the continuum limit; the chain of 100 traders has atoms at 0 and 100 (36.5% each). The check now uses the chain's exact stationary law from detailed balance.
 
 ### Hypotheses, `task hypotheses`
+
+#### Original confirmatory run
+
+Recorded at commit `1e0fd63`. A rerun at that commit with its `calibrated_parameters.json` reproduces every figure below except the H1 effect at two calls per dealer: the rerun gives +0.19446, which rounds to +0.194, not the recorded +0.195. The figures stay as recorded. The current code gives the rerun in the next subsection.
+
+Confirmatory seeds as preregistered; one calibration, one call per dealer.
+
+| | Estimate | Test | $p$ | Holm $p$ | Decision |
+| --- | --- | --- | ---: | ---: | --- |
+| H1 | Short $-$ long volatility +0.107 [+0.092, +0.122]; $d_z = 2.31$; means 0.319 and 0.212 | paired t, one-sided | $1.1 \cdot 10^{-17}$ | $3.3 \cdot 10^{-17}$ | reject H0 |
+| H2 | 38 of 40 seeds negative, share 0.95 [0.83, 0.99]; median $\rho = -1$ | exact binomial, one-sided | $7.5 \cdot 10^{-10}$ | $1.5 \cdot 10^{-9}$ | reject H0 |
+| H3 | Hodges-Lehmann -0.01 [-2.86, 11.69]; median excess kurtosis 10.3 and 9.3 | Mann-Whitney U, one-sided | 0.50 | 0.50 | keep H0 |
+
+H1 differences are not normal (Shapiro-Wilk $p = 2.3 \cdot 10^{-4}$); the Wilcoxon test agrees with the t-test ($p = 4.5 \cdot 10^{-12}$). Mean volatility falls with the long share: 0.319, 0.290, 0.263, 0.240, 0.212.
+
+| Calls per dealer | 0.5 | 1 | 2 | 3 | 4 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| H1 effect, short $-$ long | +0.055 | +0.107 | +0.195 | +0.287 | +0.409 |
+| 95% CI | [+0.044, +0.065] | [+0.092, +0.122] | [+0.174, +0.215] | [+0.261, +0.313] | [+0.381, +0.436] |
+
+The sign and significance survive at every book size, and the effect grows roughly linearly with it.
+
+#### Rerun on the updated simulator
 
 These are reruns on the updated simulator with the preregistered tests and seeds. Each dealer holds one call. All dealer fractions use the same expiry schedule.
 
