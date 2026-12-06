@@ -1,10 +1,6 @@
 """Fit and validate the market model against separate SPY samples
 
-The fit estimates only the parameters that the market configuration uses, an agent declares the parameters it
-reads in ``uses_parameters``: noise traders use the noise flow standard deviation and Kirman traders the crowd position
-The other searchable parameters stay at the first value of their grid and are reported as fixed,
-a configuration that uses none of them cannot be fitted
-
+The fit estimates the noise flow standard deviation of the noise traders and the crowd position of the Kirman traders
 Calibration (2018-2022) matches two moments, annualized volatility and the lag-1 correlation of absolute returns
 Validation (2023-2024) runs fresh seeds, compares series of the same length as the held-out sample, and reports
 where each SPY statistic falls among the simulated ones and among Gaussian samples of the same length, mean and variance
@@ -26,7 +22,7 @@ from . import PROJECT_ROOT
 from .db import calibration as queries
 from .facts import stylized_facts
 from .market_model import (
-    ANALYSIS_STEPS, BURN_IN, PARAMETERS_PATH, TOTAL_STEPS, Parameters, baseline_config, load_parameters, simulate,
+    ANALYSIS_STEPS, BURN_IN, PARAMETERS_PATH, TOTAL_STEPS, Parameters, load_parameters, simulate,
 )
 from .reference_models import VALUE_NOISE
 
@@ -61,25 +57,16 @@ def return_statistics(returns):
     return stylized_facts(returns)
 
 
-def simulated_returns(parameters, seed, *, config=None):
-    return [day.log_return for day in simulate(parameters, seed=seed, config=config) if day.step > BURN_IN]
+def simulated_returns(parameters, seed):
+    return [day.log_return for day in simulate(parameters, seed=seed) if day.step > BURN_IN]
 
 
-def simulated_statistics(parameters, seed, *, config=None, length=None):
-    """Return the statistics of the analysis returns of one run, or of their first ``length`` returns"""
+def simulated_statistics(parameters, seed, *, length=None):
+    """Return the statistics of the analysis returns of one baseline run, or of their first ``length`` returns"""
     try:
-        return return_statistics(simulated_returns(parameters, seed, config=config)[:length])
+        return return_statistics(simulated_returns(parameters, seed)[:length])
     except ValueError as exc:
         raise ValueError(f"Seed {seed}: {exc}") from exc
-
-
-def fitted_parameter_names(config):
-    """Return the searchable parameters that the configuration uses, in grid order"""
-    used = set()
-    for group in config.groups:
-        for agent in group.agents:
-            used |= agent.uses_parameters
-    return tuple(name for name in SEARCH_GRIDS if name in used)
 
 
 def neighbors(grid, value):
@@ -94,16 +81,12 @@ class Trial(TypedDict):
     seed_standard_deviation: dict[str, float]
 
 
-def fit_sample(returns, rate, *, config=None):
-    """Search the grids of the used parameters, then the midpoints next to the best coarse candidate
+def fit_sample(returns, rate):
+    """Search the grids, then the midpoints next to the best coarse candidate
 
-    Trials are keyed by tuples of the fitted parameter values, in ``fitted_parameter_names`` order
+    Trials are keyed by (noise_flow_std, crowd_position)
     """
-    config = baseline_config() if config is None else config
-    names = fitted_parameter_names(config)
-    if not names:
-        raise ValueError("This configuration has no parameters to fit: no agent declares a searchable parameter. "
-                         "Simulate it with fixed parameters instead.")
+    names = tuple(SEARCH_GRIDS)
     target = return_statistics(returns)
     base = Parameters(
         fundamental_news_std_daily=VALUE_NOISE,
@@ -120,7 +103,7 @@ def fit_sample(returns, rate, *, config=None):
         values = dict(zip(names, candidate))
         parameters = replace(base, **values)
         try:
-            moments = [simulated_statistics(parameters, seed, config=config) for seed in FIT_SEEDS]
+            moments = [simulated_statistics(parameters, seed) for seed in FIT_SEEDS]
         except ValueError as exc:
             raise ValueError(f"Candidate {values}: {exc}") from exc
         averages = {metric: mean(row[metric] for row in moments) for metric in target}
@@ -143,16 +126,14 @@ def fit_sample(returns, rate, *, config=None):
     return fitted, target, trials, coarse
 
 
-def fit(path, *, config=None):
-    config = baseline_config() if config is None else config
+def fit(path):
     returns, period, rate, sources = read_history(path, "calibration")
-    fitted, target, trials, _ = fit_sample(returns, rate, config=config)
-    names = fitted_parameter_names(config)
+    fitted, target, trials, _ = fit_sample(returns, rate)
+    names = tuple(SEARCH_GRIDS)
     best = tuple(getattr(fitted, name) for name in names)
     return {
         "parameters": asdict(fitted),
         "fitted_parameters": list(names),
-        "fixed_parameters": {name: getattr(fitted, name) for name in SEARCH_GRIDS if name not in names},
         "literature_parameters": {
             "fundamental_news_std_daily": "sigma_eta = 0.0059, the daily news std of the Kirman reference"},
         "data_parameters": ["fundamental_drift_daily", "risk_free_rate_annual", "initial_volatility_annual"],
@@ -179,13 +160,13 @@ class MetricDiagnostics(TypedDict):
     gaussian_95_percent_interval: list[Decimal | Fraction | float]
     historical_in_gaussian_interval: bool
 
-def validate(path, parameters, *, config=None):
+def validate(path, parameters):
     returns, period, _, sources = read_history(path, "validation")
     historical = return_statistics(returns)
     length = len(returns)
     if length > ANALYSIS_STEPS:
         raise ValueError("The validation sample exceeds the simulation analysis window.")
-    replications = [simulated_statistics(parameters, seed, config=config, length=length)
+    replications = [simulated_statistics(parameters, seed, length=length)
                     for seed in VALIDATION_SEEDS]
     average, deviation = mean(returns), stdev(returns)
     gaussian = [return_statistics([rng.gauss(average, deviation) for _ in range(length)])

@@ -1,158 +1,106 @@
-"""Check trade-by-trade execution: cross, book walk, clearing residual, ties and empty sides"""
+"""The makers' book, the clearing account and the clearing solver"""
 
 import math
 import unittest
 
-from dealer_gamma.exchange import EMPTY_TOUCH, Quote, best_touch, book_residual, execute, solve_clearing, uncross_book
-from dealer_gamma.market_model import LinearImpact
+from dealer_gamma.agents import MarketMaker
+from dealer_gamma.exchange import Quote, book_residual, execute, solve_clearing, walk_book
 
 
-IMPACT = LinearImpact(0.001)
+IMPACT = 0.001
 
 
-class ClosingBookTests(unittest.TestCase):
-    def test_crosses_best_quotes_pro_rata_and_keeps_remaining_depth(self):
-        quotes = [Quote(103.0, 3.0, 104.0, 1.0), Quote(103.0, 1.0, 105.0, 1.0),
-                  Quote(102.0, 2.0, 104.0, 1.0), Quote(99.0, 1.0, 101.0, 2.0)]
-        close = uncross_book(quotes)
-        self.assertEqual(close.volume, 2.0)
-        self.assertEqual(close.last_price, 102.0)
-        self.assertEqual([(fill.account, fill.quantity) for fill in close.fills],
-                         [(0, 1.5), (1, 0.5), (3, -2.0)])
-        self.assertTrue(all(fill.is_maker and fill.price == 102.0 for fill in close.fills))
-        self.assertEqual([quote.bid_size for quote in close.quotes], [1.5, 0.5, 2.0, 1.0])
-        self.assertEqual([quote.ask_size for quote in close.quotes], [1.0, 1.0, 1.0, 0.0])
-        self.assertEqual((close.touch.bid, close.touch.ask), (103.0, 104.0))
-
-    def test_stops_at_a_locked_price_after_trading_across_levels(self):
-        quotes = [Quote(105.0, 2.0, 106.0, 0.0), Quote(104.0, 2.0, 106.0, 0.0),
-                  Quote(98.0, 0.0, 101.0, 1.0), Quote(98.0, 0.0, 104.0, 2.0)]
-        close = uncross_book(quotes)
-        self.assertEqual(close.volume, 2.0)
-        self.assertEqual(close.last_price, 104.5)
-        self.assertEqual((close.touch.bid, close.touch.ask), (104.0, 104.0))
-        self.assertEqual((close.touch.bid_size, close.touch.ask_size), (2.0, 1.0))
-        self.assertEqual(uncross_book(close.quotes).fills, ())
+def book(*levels):
+    """Quotes from (ask, ask_size) pairs, bids mirrored around 100"""
+    return [Quote(bid=200.0 - ask, bid_size=size, ask=ask, ask_size=size) for ask, size in levels]
 
 
-def run(orders, quotes=(), cross=100.0, reference=100.0):
-    return execute(list(orders), list(quotes), cross_price=cross, reference_price=reference, impact=IMPACT)
+class BookTests(unittest.TestCase):
+    def assertFills(self, fills, expected):
+        self.assertEqual(len(fills), len(expected))
+        for fill, value in zip(fills, expected):
+            self.assertAlmostEqual(fill, value)
+
+    def test_a_buy_inside_the_depth_fills_in_the_book_and_leaves_the_price(self):
+        quotes = book((100.03, 0.1), (100.05, 0.1))
+        result = execute(0.15, quotes, 100.0, IMPACT)
+        self.assertFills(result.maker_fills, (-0.1, -0.05))
+        self.assertAlmostEqual(result.book_volume, 0.15)
+        self.assertAlmostEqual(result.residual, 0.0)
+        self.assertEqual(result.price, 100.0)
+
+    def test_the_residual_goes_to_clearing_and_moves_the_price(self):
+        quotes = book((100.03, 0.1), (100.05, 0.1))
+        result = execute(-1.2, quotes, 100.0, IMPACT)
+        self.assertEqual(result.maker_fills, (0.1, 0.1))
+        self.assertAlmostEqual(result.residual, -1.0)
+        self.assertAlmostEqual(result.price, 100.0 * math.exp(-IMPACT))
+        self.assertAlmostEqual(book_residual(-1.2, quotes), result.residual)
+        self.assertAlmostEqual(-1.2 + math.fsum(result.maker_fills) - result.residual, 0.0)
+
+    def test_the_best_level_fills_first_and_equal_levels_in_quote_order(self):
+        quotes = book((100.05, 0.1), (100.03, 0.1), (100.03, 0.1))
+        self.assertFills(walk_book(0.15, quotes), (0.0, -0.1, -0.05))
+        self.assertFills(walk_book(-0.15, quotes), (0.0, 0.1, 0.05))
+
+    def test_an_empty_side_sends_the_whole_order_to_clearing(self):
+        quotes = [Quote(bid=99.97, bid_size=0.1, ask=100.03, ask_size=0.0)]
+        result = execute(0.4, quotes, 100.0, IMPACT)
+        self.assertEqual(result.maker_fills, (0.0,))
+        self.assertAlmostEqual(result.residual, 0.4)
 
 
-def taker_totals(execution, count):
-    totals = [0.0] * count
-    for fill in execution.fills:
-        if not fill.is_maker:
-            totals[fill.account] += fill.quantity
-    return totals
+class MakerTests(unittest.TestCase):
+    def maker(self, shares):
+        return MarketMaker(key="m", half_spread=0.03, skew=2.0, size=0.1, inventory_limit=0.6, shares=shares)
+
+    def test_quotes_s_plus_minus_half_spread_minus_theta_i(self):
+        quote = self.maker(0.01).quote(100.0)
+        self.assertAlmostEqual(quote.bid, 100.0 - 0.03 - 0.02)
+        self.assertAlmostEqual(quote.ask, 100.0 + 0.03 - 0.02)
+
+    def test_the_skew_is_capped_so_the_price_stays_inside_the_quote(self):
+        for shares in (-0.6, -0.3, 0.3, 0.6):
+            quote = self.maker(shares).quote(100.0)
+            self.assertLess(quote.bid, 100.0)
+            self.assertGreater(quote.ask, 100.0)
+
+    def test_the_limit_cuts_and_then_withdraws_the_side_that_adds_inventory(self):
+        near = self.maker(0.58).quote(100.0)
+        self.assertAlmostEqual(near.bid_size, 0.02)
+        self.assertEqual(near.ask_size, 0.1)
+        full = self.maker(0.6).quote(100.0)
+        self.assertEqual((full.bid_size, full.ask_size), (0.0, 0.1))
+        short = self.maker(-0.6).quote(100.0)
+        self.assertEqual((short.bid_size, short.ask_size), (0.1, 0.0))
 
 
-def balance(execution):
-    """Shares and cash of all takers, makers and the clearing account together"""
-    shares = math.fsum(fill.quantity for fill in execution.fills) + execution.clearing_quantity
-    cash = (math.fsum(-fill.quantity * fill.price for fill in execution.fills)
-            - execution.clearing_quantity * execution.clearing_price)
-    return shares, cash
+class SolverTests(unittest.TestCase):
+    def test_an_increasing_excess_has_its_root_found(self):
+        result = solve_clearing(lambda x: x - 0.0123, 0.0, 1.0, certified=True)
+        self.assertAlmostEqual(result.log_price, 0.0123, places=11)
+        self.assertTrue(result.certified)
 
-
-class ExecutionTests(unittest.TestCase):
-    def test_opposite_orders_cross_at_the_cross_price_and_only_the_net_walks_on(self):
-        quotes = [Quote(99.9, 1.0, 100.1, 1.0)]
-        execution = run([10.0, -7.0], quotes, cross=100.0, reference=100.0)
-        self.assertEqual(execution.crossed_volume, 7.0)
-        self.assertEqual(execution.book_volume, 1.0)
-        self.assertAlmostEqual(execution.clearing_volume, 2.0)
-        self.assertEqual(taker_totals(execution, 2), [10.0, -7.0])
-        crossed = [fill for fill in execution.fills if fill.venue == "cross"]
-        self.assertEqual({(fill.account, fill.quantity, fill.price) for fill in crossed},
-                         {(0, 7.0, 100.0), (1, -7.0, 100.0)})
-        self.assertAlmostEqual(execution.reference_price, 100 * math.exp(0.001 * 2.0))
-        self.assertEqual(execution.last_price, execution.reference_price)
-        self.assertAlmostEqual(balance(execution)[0], 0.0)
-        self.assertAlmostEqual(balance(execution)[1], 0.0)
-
-    def test_balanced_orders_cross_entirely_and_vwap_uses_gross_volume(self):
-        execution = run([10.0, -4.0, -6.0], [Quote(99.0, 5.0, 101.0, 5.0)], cross=100.5)
-        self.assertEqual((execution.crossed_volume, execution.book_volume, execution.clearing_volume), (10.0, 0.0, 0.0))
-        self.assertEqual(execution.vwap, 100.5)
-        self.assertEqual(execution.last_price, 100.5)
-        self.assertEqual(execution.reference_price, 100.0)
-        self.assertEqual(taker_totals(execution, 3), [10.0, -4.0, -6.0])
-
-    def test_book_levels_fill_best_first_with_pro_rata_ties(self):
-        quotes = [Quote(99.0, 1.0, 100.2, 1.0), Quote(99.0, 1.0, 100.1, 1.0), Quote(99.0, 1.0, 100.1, 3.0)]
-        execution = run([2.0, 6.0], quotes)
-        maker = {}
-        for fill in execution.fills:
-            if fill.is_maker:
-                maker[fill.account] = maker.get(fill.account, 0.0) + fill.quantity
-        self.assertEqual(maker, {1: -1.0, 2: -3.0, 0: -1.0})
-        self.assertAlmostEqual(execution.clearing_volume, 3.0)
-        buyer_level = [fill.quantity for fill in execution.fills
-                       if not fill.is_maker and fill.price == 100.1]
-        self.assertEqual(buyer_level, [1.0, 3.0])  # four shares split 2:6 between the takers
-        self.assertAlmostEqual(execution.vwap, (4 * 100.1 + 100.2 + 3 * execution.reference_price) / 8)
-
-    def test_empty_side_sends_the_whole_net_order_to_clearing(self):
-        quotes = [Quote(99.0, 2.0, 101.0, 0.0)]
-        execution = run([3.0], quotes)
-        self.assertEqual(execution.book_volume, 0.0)
-        self.assertEqual(execution.clearing_quantity, -3.0)
-        sells = run([-3.0], quotes)
-        self.assertEqual(sells.book_volume, 2.0)
-        self.assertEqual(sells.clearing_quantity, 1.0)
-        self.assertAlmostEqual(sells.reference_price, 100 * math.exp(-0.001))
-
-    def test_no_orders_trade_nothing(self):
-        execution = run([0.0, 0.0])
-        self.assertEqual(execution.fills, ())
-        self.assertIsNone(execution.vwap)
-        self.assertIsNone(execution.last_price)
-        self.assertEqual(execution.reference_price, 100.0)
-
-    def test_touch_pools_equal_prices_and_marks_empty_sides(self):
-        touch = best_touch([Quote(99.0, 1.0, 101.0, 2.0), Quote(99.0, 0.5, 101.5, 1.0), Quote(98.0, 3.0, 101.0, 0.0)])
-        self.assertEqual((touch.bid, touch.bid_size, touch.ask, touch.ask_size), (99.0, 1.5, 101.0, 2.0))
-        self.assertEqual(touch.mid, 100.0)
-        self.assertIsNone(best_touch([Quote(99.0, 1.0, 101.0, 0.0)]).mid)
-        self.assertIsNone(EMPTY_TOUCH.mid)
-
-
-class ClearingSolverTests(unittest.TestCase):
-    def test_book_residual_is_the_net_beyond_the_depth(self):
-        quotes = [Quote(99.0, 2.0, 101.0, 3.0), Quote(98.0, 1.0, 102.0, 0.0)]
-        self.assertEqual(book_residual(2.0, quotes), 0.0)
-        self.assertEqual(book_residual(5.0, quotes), 2.0)
-        self.assertEqual(book_residual(-4.0, quotes), -1.0)
-
-    def test_an_increasing_excess_has_one_root_and_it_is_found(self):
-        solution = solve_clearing(lambda x: x - 0.3 + 0.1 * math.tanh(x), 0.0, certified=True)
-        self.assertAlmostEqual(solution.log_price - 0.3 + 0.1 * math.tanh(solution.log_price), 0.0, places=11)
-        self.assertLess(abs(solution.residual), 1e-11)
-        self.assertLessEqual(solution.bracket[0], solution.log_price)
-        self.assertLessEqual(solution.log_price, solution.bracket[1])
-        self.assertTrue(solution.certified)
-
-    def test_with_several_roots_the_price_stops_at_the_first_on_its_way(self):
-        # Roots at -0.05, 0.02 and 0.06, from 0.0 the excess is positive, so the price falls to -0.05
+    def test_the_first_grid_interval_with_a_sign_change_is_kept(self):
+        # Roots at 0.0002, 0.0004 and 0.0014: the first two lie inside the first grid interval [0, 0.001], whose
+        # end points have the same sign, so the solver keeps the interval [0.001, 0.002]
         def excess(x):
-            return (x + 0.05) * (x - 0.02) * (x - 0.06) + 0.0 * x
-        self.assertGreater(excess(0.0), 0)
-        self.assertAlmostEqual(solve_clearing(excess, 0.0, certified=False).log_price, -0.05, places=10)
-        # From 0.04 the excess is negative, so the price rises to 0.06 and passes no other root
-        self.assertAlmostEqual(solve_clearing(excess, 0.04, certified=False).log_price, 0.06, places=10)
+            return (x - 0.0002) * (x - 0.0004) * (x - 0.0014)
 
-    def test_a_vanished_branch_makes_the_price_jump(self):
-        # The excess dips but stays positive near the start: the first root lies far below
-        def excess(x):
-            return x + 0.5 - 0.4 * math.exp(-(x / 0.05)**2)
-        solution = solve_clearing(excess, 0.0, certified=False)
-        self.assertLess(solution.log_price, -0.4)
-        self.assertLess(abs(excess(solution.log_price)), 1e-11)
+        result = solve_clearing(excess, 0.0, 1.0, certified=False, step=0.001)
+        self.assertAlmostEqual(result.log_price, 0.0014, places=10)
+        self.assertEqual(result.bracket, (0.001, 0.002))
 
-    def test_no_root_within_the_width_is_an_error(self):
-        with self.assertRaisesRegex(ArithmeticError, "No clearing price"):
-            solve_clearing(lambda x: 1.0, 0.0, certified=True)
+    def test_the_end_point_is_checked_when_the_grid_misses_the_root(self):
+        result = solve_clearing(lambda x: x - 0.0025, 0.0, 0.0025, certified=True, step=0.001)
+        self.assertAlmostEqual(result.log_price, 0.0025, places=11)
+        self.assertEqual(result.bracket[1], 0.0025)
+        with self.assertRaises(ArithmeticError):
+            solve_clearing(lambda x: x - 0.01, 0.0, 0.005, certified=True)
+
+    def test_a_downward_push_searches_below_the_start(self):
+        result = solve_clearing(lambda x: x + 0.004, 0.0, 1.0, certified=True)
+        self.assertAlmostEqual(result.log_price, -0.004, places=11)
 
 
 if __name__ == "__main__":

@@ -1,9 +1,4 @@
-"""Price European calls and set the volatility that dealers quote
-
-A quote volatility strategy is a function ``(volatility, is_long, trade_cost, floor) -> sigma``
-``volatility`` is the annualized stock volatility, ``is_long`` selects the buyer's side,
-``trade_cost`` is the one-way stock cost, and ``floor`` is the configured volatility floor
-"""
+"""Black-Scholes calls and Leland's volatility for the dealers' hedges"""
 
 import math
 
@@ -53,18 +48,19 @@ def critical_book_size(volatility, years):
 
 
 def leland_volatility(volatility, is_long, trade_cost, floor):
-    """Return the Leland volatility: sigma*sqrt(1 - Le) for the buyer and sigma*sqrt(1 + Le) for the writer"""
+    """Return the Leland volatility: sigma*sqrt(1 - Le) for the buyer and sigma*sqrt(1 + Le) for the writer
+
+    ``trade_cost`` is the one-way cost kappa > 0 and ``floor`` the lowest volatility used
+    """
+    if not trade_cost > 0:
+        raise ValueError("Use a positive one-way trade cost.")
     sigma = max(volatility, floor)
     correction = leland_number(trade_cost, sigma)
     if correction >= 1:
         raise ValueError(
             f"The Leland number is {correction:.3f} at {sigma:.2%} volatility, so the buyer's volatility is "
-            f"undefined. Use a one-way cost below {sigma * math.sqrt(DAY * math.pi / 2) / 2:.4%}, a higher volatility "
-            "floor, or black_scholes_volatility."
+            f"undefined. Use a one-way cost below {sigma * math.sqrt(DAY * math.pi / 2) / 2:.4%} or a higher "
+            "volatility floor."
         )
     return sigma * math.sqrt(1 - correction if is_long else 1 + correction)
 
-
-def black_scholes_volatility(volatility, is_long, trade_cost, floor):
-    """Return the stock volatility at or above the floor for both sides, ignoring trading costs"""
-    return max(volatility, floor)

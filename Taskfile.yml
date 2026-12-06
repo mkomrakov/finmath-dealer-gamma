@@ -14,14 +14,6 @@ tasks:
         --output data/local/model/baseline.csv
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
-  run:shock:
-    desc: Run the short-gamma scenario with a sell shock and write a CSV.
-    cmds:
-      - >-
-        uv run --locked python -m dealer_gamma.market_model --seed 4200 --long-fraction 0
-        --shock-step 601 --sell-quantity 25 --output data/local/model/shock.csv
-        {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
-
   db:build:
     desc: Build the daily SQLite database from a local SPY CSV.
     cmds:
@@ -48,11 +40,11 @@ tasks:
     desc: Run the market and behaviour checks and write a JSON report.
     cmds:
       - >-
-        uv run --locked python -m dealer_gamma.checks --database {{.DATABASE | shellQuote}}
+        uv run --locked --group analysis python -m dealer_gamma.checks --database {{.DATABASE | shellQuote}}
         {{range .CLI_ARGS_LIST}}{{. | shellQuote}} {{end}}
 
   hypotheses:
-    desc: Test the preregistered hypotheses H1-H3 and the sensitivity grid and write a JSON report.
+    desc: Test the hypotheses H1-H3 and the sensitivity grid and write a JSON report.
     cmds:
       - >-
         uv run --locked --group analysis python -m dealer_gamma.hypotheses

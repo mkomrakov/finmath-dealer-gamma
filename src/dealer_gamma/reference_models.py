@@ -7,7 +7,7 @@ B. A dealer inside the market: the price solves the fixed point p = p_clear + g(
    noise path, with and without the dealer (g = 0)
 
 Constants: N = 100, eps = 0.0005, h = 0.8, kappa = 0.353, sigma_eta = 0.0059, a 300-day burn-in started from an
-even split, sigma = 21% and a one-year call over 250 days for the dealer
+even split, sigma = 21% and a one-year call over 250 days for the dealer, solved while tau > 0 (days 1-249)
 """
 
 from dataclasses import dataclass
@@ -104,7 +104,7 @@ def solve_with_dealer(clearing_log_price, book, years, base_delta, *, width=3.0,
     """Solve q = p_clear + g(Delta(e^q, tau) - Delta_0) by bisection on [p_clear - width, p_clear + width]
 
     A root always exists there for |g| < width because Delta is bounded, it is unique when g*max S Gamma < 1
-    Bisection keeps the root it brackets, as Brent's method does
+    Return the root and the absolute excess there
     """
     def excess(q):
         return q - clearing_log_price - book * (_delta(math.exp(q), years) - base_delta)
@@ -118,27 +118,44 @@ def solve_with_dealer(clearing_log_price, book, years, base_delta, *, width=3.0,
             low = middle
         else:
             high = middle
-    return (low + high) / 2
+    root = (low + high) / 2
+    return root, abs(excess(root))
+
+
+@dataclass(frozen=True, slots=True)
+class DealerPath:
+    log_prices: list[float]
+    max_residual: float
 
 
 def dealer_path(path, book, *, days=DEALER_DAYS):
-    """Return log prices with a dealer of book size ``book`` (positive when short) on a Kirman ``path``"""
+    """Log prices with a dealer of book size ``book`` (positive when short) on a Kirman ``path``
+
+    The dealer holds a one-year call over ``days`` days, the fixed point is solved on days 1 to days - 1, where
+    tau = 1 - t/days > 0 and delta is continuous
+    """
     base_delta = _delta(SPOT, 1.0)
     prices = [path.log_prices[0]]
-    for t in range(1, days + 1):
-        prices.append(solve_with_dealer(path.log_prices[t], book, 1.0 - t / days, base_delta))
-    return prices
+    largest = 0.0
+    for t in range(1, days):
+        root, residual = solve_with_dealer(path.log_prices[t], book, 1.0 - t / days, base_delta)
+        prices.append(root)
+        largest = max(largest, residual)
+    return DealerPath(prices, largest)
 
 
 def volatility_ratio(books, *, seeds, days=DEALER_DAYS):
-    """Median over paired runs of the return volatility with the dealer over without"""
+    """Median over paired runs of the return volatility with the dealer over without, and the largest excess"""
     ratios = {book: [] for book in books}
+    largest = 0.0
     for seed in seeds:
         path = kirman_path(days, seed)
-        without = stdev(_returns(dealer_path(path, 0.0, days=days)))
+        without = stdev(_returns(dealer_path(path, 0.0, days=days).log_prices))
         for book in books:
-            ratios[book].append(stdev(_returns(dealer_path(path, book, days=days))) / without)
-    return {book: median(values) for book, values in ratios.items()}
+            run = dealer_path(path, book, days=days)
+            largest = max(largest, run.max_residual)
+            ratios[book].append(stdev(_returns(run.log_prices)) / without)
+    return {book: median(values) for book, values in ratios.items()}, largest
 
 
 def _returns(log_prices):

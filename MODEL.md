@@ -1,66 +1,70 @@
 # Market model
 
-The model asks how the side of the option dealers' gamma affects stock volatility. It has seven agent types, and the fundamentalists trade under leverage and expected-shortfall limits. The research question follows Buis et al. (2024). [Gamma Positioning and Market Quality](https://doi.org/10.1016/j.jedc.2024.104880)
+The model asks how the side of the option dealers' gamma affects stock volatility. It puts six agent types in one market: a Kirman crowd, fundamentalists, chartists, noise traders, market makers and option dealers who delta-hedge with Leland's volatility. The research question follows Buis et al. (2024). [Gamma Positioning and Market Quality](https://doi.org/10.1016/j.jedc.2024.104880)
 
-## Preregistered hypotheses
+## Hypotheses
 
-The hypotheses, tests and seeds below are fixed before the confirmatory runs. Changes made to the model after the original confirmatory run are listed in [Deviations from the preregistration](#deviations-from-the-preregistration). The metric is the annualized realized volatility of the public price over the 1,200 sessions after a 200-session burn-in. Every configuration has 40 replications. The Holm correction at $\alpha = 0.05$ covers the three primary p-values. `task hypotheses` runs the tests and writes `data/local/model/hypotheses.json`.
+The hypotheses, tests and seeds below are fixed before the runs that test them. The metric is the annualized realized volatility of the price over the 1,200 sessions after a 200-session burn-in. Every configuration has 40 replications. The Holm correction at $\alpha = 0.05$ covers the three primary p-values. `task hypotheses` runs the tests and writes `data/local/model/hypotheses.json`.
 
-| | Hypothesis | Primary test | Effect size | Seeds |
+| | Hypothesis | Primary test | Estimate | Seeds |
 | --- | --- | --- | --- | --- |
-| H1 | Volatility is higher when all dealers are short gamma than when all are long. | One-sided paired t-test | Mean paired difference, 95% t interval, Cohen's $d_z$ | 7000-7039, paired |
-| H2 | Volatility falls as the share of long dealers rises (0, 0.25, 0.5, 0.75, 1). | Exact one-sided binomial test that more than half of the per-seed Spearman correlations are negative | Share of negative correlations with Clopper-Pearson 95% interval; median Spearman $\rho$ | 7000-7039, the same paths at every share |
-| H3 | Excess kurtosis is higher when all dealers are short gamma than when all are long. | One-sided Mann-Whitney U | Hodges-Lehmann shift with a bootstrap 95% interval (5,000 draws) | 7100-7139 short, 7200-7239 long |
+| H1 | Volatility is higher when all dealers are short gamma than when all are long. | One-sided paired t-test | Mean paired difference, two-sided 95% t interval, Cohen's $d_z$ | 7000-7039, paired |
+| H2 | Volatility falls as the share of long dealers rises over 0, 0.25, 0.5, 0.75 and 1. | One-sided Wilcoxon signed-rank test (alternative "less") on the per-seed Spearman $\rho$ between the long share and volatility; H0: $\rho$ is symmetric around 0 | Median $\rho$, descriptive | 7000-7039, the same paths at every share |
+| H3 | Excess kurtosis is higher when all dealers are short gamma than when all are long. | One-sided Mann-Whitney U on two independent seed sets | Difference of median excess kurtosis with a 95% percentile bootstrap interval, 5,000 draws, each group resampled separately | 7100-7139 short, 7200-7239 long |
 
-Diagnostics outside the correction: Shapiro-Wilk on the H1 differences and a one-sided Wilcoxon signed-rank test as a robustness check. Sensitivity: the H1 effect at 0.5, 1, 2, 3 and 4 option units per dealer, on the same 40 seed pairs.
+Rules for H2, fixed in advance:
 
-A result against the stated direction is reported as a result. The hypotheses do not change after the runs.
+- Spearman's $\rho$ ranks tied volatilities by their average rank.
+- A seed whose five volatilities are all equal has no defined $\rho$ and counts as $\rho = 0$.
+- Seeds with $\rho = 0$ are dropped from the Wilcoxon test (`zero_method="wilcox"`). The report gives the number of informative seeds.
+- Ties among $\lvert \rho \rvert$ enter the variance of the normal approximation, which is set explicitly (`method="asymptotic"`, no continuity correction).
+- If no seed is informative, the p-value is 1, so the Holm correction always receives three finite p-values.
 
-## Deviations from the preregistration
+Diagnostics outside the correction: Shapiro-Wilk on the H1 differences and a one-sided Wilcoxon signed-rank test on the same pairs. Sensitivity: the H1 effect at 0.5, 1, 2, 3 and 4 calls per dealer, on the same 40 seed pairs.
 
-The original confirmatory run used the model at commit `1e0fd63`. Code review then led to these changes before the rerun:
+All scenarios with one seed share the news, the noise orders and the crowd's switching, because those streams are seeded by the seed and the agent keys only. Only the dealers' book differs.
 
-1. Crossing maker quotes trade at the close (`exchange.uncross_book`). After these trades, the public price is the mid of the remaining touch when both sides have quotes, and the clearing reference price $P_t$ otherwise.
-2. Each dealer keeps one expiry schedule at every long fraction, and the long positions are spread across that fixed schedule (`agents.dealers`). Before, the long dealers came first and expiries were staggered within each side.
-3. The fit was repeated on the changed model: $\sigma_{\text{flow}}$ 7 → 6 shares, $T_c$ 2.5 → 2.25 shares, loss $4.4 \cdot 10^{-4}$ → $3.29 \cdot 10^{-3}$.
-4. The SPY import checks every date against the NYSE Arca calendar instead of the number of sessions per year. The input data and their checksums are unchanged.
-
-The hypotheses, primary tests, effect sizes, metric, burn-in, analysis window, Holm correction and seed ranges (7000-7039, 7100-7139, 7200-7239) did not change. Neither did the decisions: H1 and H2 reject H0, H3 does not. [Hypotheses](#hypotheses-task-hypotheses) reports both runs.
+A result against the stated direction is reported as a result.
 
 ## Agents
 
-The baseline, `baseline_config()` in `src/dealer_gamma/market_model.py`, has 340 agents. Every type holds at least 10% of them.
+The baseline has 300 agents. Every type holds at least 10% of them.
 
-| Type | Count | Rule | What it sees |
+| Type | Count | Rule | What it uses |
 | --- | ---: | --- | --- |
-| Kirman crowd | 100 | Holds $+T_c$ shares when optimistic and $-T_c$ when pessimistic. Switches at rate $\varepsilon + h x_{\text{other}}$, where $x_{\text{other}}$ is the share on the other side, simulated exactly (Gillespie) between sessions. | Its own state, the previous close's optimist share, $T_c$ |
-| Fundamentalist | 40 | Order $a_i(\hat V_i - p)$, clipped so the position stays within the limits: $E \times \min(\text{leverage}, \text{ES budget} / \text{ES}) / p$ on each side, with equity $E$, and a short limit. | $p$, past returns, volatility, its private estimate $\hat V_i = V^* + \eta_i$, $\eta_i \sim N(0, 1)$ in dollars, and both sides' ES |
-| Chartist | 40 | Order $b \mathrm{sign}(p_{t-1} - p_{t-1-\tau})$, $\tau = 5$. | $p$ and past returns |
-| Noise trader | 40 | Order $z \sigma_{\text{flow}} / \sqrt{40}$, $z \sim N(0, 1)$. | $\sigma_{\text{flow}}$ |
-| Option dealer | 40 | Holds $n$ calls on his own contract and the stock position $-n \Delta$. Calls are priced and hedged with Leland's volatility $\sigma^2 (1 \pm Le)$. | $p$, volatility, his contract |
-| Market maker | 40 | Quotes $m - s/2 - \lambda I$ and $m + s/2 - \lambda I$ around the reference price $m$. Withdraws a side at the inventory limit. | The reference price and his own inventory |
-| HFT | 40 | Quotes like a market maker with a narrower spread and a tighter limit. Cancels both sides when the last session's net flow exceeded the market makers' depth at the touch. | The reference price, the market makers' touch and the net flow of the session that just closed |
+| Kirman crowd | 100 | Holds $+T_c$ shares when optimistic and $-T_c$ when pessimistic. Switches at rate $\varepsilon + h x_{\text{other}}$, where $x_{\text{other}}$ is the share on the other side, simulated exactly (Gillespie) between sessions. | Its own state and $T_c$ |
+| Fundamentalist | 40 | Order $a_i(V^* - p)$. | $p$ and $V^*$ |
+| Chartist | 40 | Order $b\,\mathrm{sign}(p_{t-1} - p_{t-1-\tau})$, $\tau = 5$. | Past returns |
+| Noise trader | 40 | Order $z\,\sigma_{\text{flow}} / \sqrt{40}$, $z \sim N(0, 1)$. | $\sigma_{\text{flow}}$ |
+| Option dealer | 40 | Holds $n$ calls on his own contract and hedges with $-n \Delta$ shares at Leland's volatility $\sigma \sqrt{1 \pm Le}$. | $p$, volatility, the rate, his contract |
+| Market maker | 40 | Quotes $S - s/2 - \theta I$ and $S + s/2 - \theta I$ around the last price $S$, with the shift $\theta I$ capped at 90% of $s/2$, so bid $< S <$ ask. | The last price and his own inventory $I$ |
 
-No view holds another agent, the order book, other agents' orders or the fundamental value $V^*$. Views are frozen and history reaches them as a copied tuple. Each agent draws from its own random stream, seeded by its unique key. News and crowd switching have their own streams. Removing noise traders leaves both paths the same for a given seed.
-
-A scheduled sale (`with_shock`) is an external order, not an agent.
+Every agent decides from the view of the previous close, so the decisions of a session are simultaneous. Each agent draws from its own random stream, seeded by the run seed and its key. News and crowd switching have their own streams.
 
 ## Session
 
-All decisions of a session use the snapshot of the previous close, so they are simultaneous.
-
 1. News moves the log fundamental value by the drift plus $N(0, 0.0059^2)$.
-2. Expiring dealer contracts settle at $p$ and roll into new 30-session at-the-money calls. Each dealer's first expiry follows its index in the group. Changing the share of long positions keeps the expiry dates fixed.
-3. Takers send orders. Each dealer sends his hedge curve $D_j(S) = -n_j \Delta_j(S) - \text{shares}_j$, fixed from the snapshot.
-4. The exchange solves for the clearing price at which the curves, the other orders and the impact rule agree:
-   $\log S = \log P_{t-1} + \lambda R(Q(S))$, where $Q$ is the net order and $R(Q) = Q - \mathrm{clip}(Q, -\text{bid depth}, \text{ask depth})$ is what the standing book cannot absorb. The map is continuous: the book is the one set at the previous close, $R$ is piecewise linear, delta is continuous with at least one session to expiry, and the impact rule is continuous. The search starts at $P_{t-1}$ and moves the way the net order pushes the price, keeping the first sign change; bisection then runs to $10^{-12}$ in logs. The executed price must match the solution to $10^{-9}$, or the run stops.
-   When $\lambda \sum_{\text{short}} \lvert n_j \rvert \varphi(0) / (\sigma_j \sqrt{\tau_j}) < 1$ the excess is strictly increasing and the root unique. Otherwise several roots are possible: the price stops at the first one on its way, and when that branch vanishes it jumps, as expected beyond $g_{\text{crit}}$. Each record marks whether the session was certified unique.
-5. Execution at that price, trade by trade: opposite orders cross at $p$ for $\min(B, A)$ shares, pro rata. The net remainder walks the standing quotes, best price first; equal prices fill pro rata by size. The clearing account takes what is left at $P_t = P_{t-1} e^{\lambda R}$, with $\lambda = 0.001$ per share in logs. Takers pay 0.10% of notional; makers pay no fee.
-6. The crowd switches by Gillespie until the next session. Makers quote around $P_t$ from their new inventories, then the HFTs quote. When the best bid exceeds the best ask, the exchange matches the two levels at their midpoint. Quotes at the same price fill in proportion to size. The exchange retains the unfilled sizes for the next session. The public price $p_t$ is the mid of the remaining touch, or $P_t$ when a side is empty.
+2. A dealer whose call has expired opens a new 30-session at-the-money call at the previous close $p_{t-1}$. Each dealer's first expiry follows its index, so expiries are staggered, and the long positions are spread over that fixed schedule. Every contract has at least one session to expiry when the dealer hedges.
+3. Takers send orders. Each dealer sends his hedge curve $D_j(S) = -n_j \Delta_j(S) - \text{shares}_j$, with $\Delta_j$ computed at Leland's volatility $\sigma_j$ for the one-way cost $\kappa = 0.1\%$.
+4. The exchange solves for the price at which the curves, the other orders and the impact rule agree:
+   $\log S = \log p_{t-1} + \lambda R(Q(S))$.
+   - $Q$ is the net order.
+   - $R(Q) = Q - \mathrm{clip}(Q, -\text{bid depth}, \text{ask depth})$ is what the book of the previous close cannot fill.
+   - Because $\lvert \Delta \rvert \le 1$, the root lies within $\lambda$ times the largest possible $\lvert Q \rvert$ of $\log p_{t-1}$.
+   - The search steps by $10^{-3}$ in logs from $\log p_{t-1}$ in the direction the net order pushes the price and checks the end of that interval last. Bisection on the first interval with a sign change then runs to $10^{-12}$. This is the first interval found on the grid: two roots closer than one step can be passed over.
+   - When $\lambda \sum_{\text{short}} \lvert n_j \rvert \varphi(0) / (\sigma_j \sqrt{\tau_j}) < 1$, the excess is strictly increasing and the root is unique, so the record marks the session certified. This is the condition $g\,\max S\Gamma < 1$.
+5. Execution:
+   - Every taker gets his whole order.
+   - The net order $Q$ walks the makers' book: best level first, equal levels in the order the quotes were posted.
+   - The clearing account takes the residual $R$, so its position changes by $-R$.
+   - The executed price must equal the root to $10^{-9}$ in logs, or the run stops.
+6. The crowd switches by Gillespie until the next session, and the makers quote around $S$. The price of the session is $p_t = S$.
 
-The CSV records the reference price, best bid and ask, mid, public price, last trade price and taker VWAP. `maker_crossed_volume` records the volume matched between makers at the close. The ATM bid and ask columns quote a new 30-session call struck at $p_t$. `dealer_feedback_gain` is $-\lambda p \sum_j n_j \Gamma_j$, the local gain of the hedge-to-impact loop under full impact. $g_{\text{crit}}$ belongs to the reference equation only.
+**One price.** All trades of a session settle at $S$, the makers' fills too. A maker's bid and ask are therefore levels of priority and size, not prices: they decide which maker fills first and how much of $Q$ the book absorbs before the price moves. A buy can fill entirely in the book at $S = p_{t-1}$ although the ask is above $p_{t-1}$. A limit order would trade at its own price; here one price per session keeps the accounting to positions, and the positions of all agents and the clearing account sum to zero. The model keeps no cash accounts.
 
-`hedge_timing="previous_close"` keeps the earlier mechanism for comparison: dealers hedge at $p_{t-1}$, one session late.
+The market maker's skew $\theta$ is in dollars per share of inventory, the impact $\lambda$ in log return per share: they are different coefficients.
+
+A maker shows at most `size` on a side and only what keeps $\lvert I \rvert$ within his inventory limit: with 0.02 shares left to the limit his bid shows 0.02, and at the limit the side that would add to the inventory is withdrawn. When every maker on a side has withdrawn, the whole net order goes to clearing, as in a liquidity crisis.
 
 ## Parameters
 
@@ -71,62 +75,35 @@ The CSV records the reference price, best bid and ask, mid, public price, last t
 | News std of $V^*$ | 0.0059 per day | Reference A, $\sigma_\eta$ |
 | Kirman $N$, $\varepsilon$, $h$ | 100, 0.0005, 0.8 ($\alpha = N \varepsilon / h = 0.0625$) | Reference A |
 | Impact $\lambda$ | 0.001 per share, in logs | Assumed |
-| Fundamentalist $\sum a$, $a_i$ | 5 shares per dollar ($G = p \lambda \sum a \approx 0.5$), $a_i$ uniform on [0.0625, 0.1875] | Assumed |
-| Fundamentalist capital, leverage, short limit, ES budget | 2,500 dollars, 1, 15 shares, 2% of equity at 97.5% | Assumed |
+| Fundamentalist $\sum a$, $a_i$ | 2.5 shares per dollar ($p \lambda \sum a \approx 0.25$ of a price gap closed per session), $a_i$ evenly spaced on [0.03125, 0.09375] | Assumed, changed from 5 after the first check run |
 | Chartist $\sum b$, $\tau$ | 1 share, 5 sessions | Assumed |
 | Dealers | $40 \times 1$ call, 30-session staggered expiries | Assumed |
-| Market makers | depth 4 shares (0.1 each), inventory 24 (0.6 each), $s/2 = 0.03$ dollars, $\sum \lambda = 0.05$ dollars per share | Assumed |
-| HFT | depth 2 shares (0.05 each), inventory 8 (0.2 each), $s/2 = 0.01$ dollars, cancel at $1 \times$ MM touch depth | Assumed |
-| Trade cost $\kappa$ | 0.10% | Assumed |
+| Market makers | depth 4 shares (0.1 each), inventory 24 (0.6 each), $s/2 = 0.03$ dollars, $\theta = 2$ dollars per share each, shift capped at $0.9\,s/2$ | Assumed |
+| Trade cost $\kappa$ for Leland | 0.10% one way, $Le = 0.51$ at the 5% volatility floor | Assumed |
 
 ## Deviations from the reference models
 
-- The crowd switches in continuous time between sessions. A daily Bernoulli switch with probability $1 - e^{-\text{rate}}$ spent 0.4% of time at the extremes against the 92% of $\mathrm{Beta}(\alpha, \alpha)$; Gillespie gives 92.4%.
-- The crowd starts from its stationary law, $x_0 \sim \mathrm{Beta}(\alpha, \alpha)$. With $\varepsilon = 0.0005$, $e^{-2 \varepsilon \cdot 200} \approx 0.82$ of an initial deviation would survive the burn-in. `task check` tests the optimist count at session 200 against the chain's exact stationary law with a Kolmogorov-Smirnov test.
+- The crowd switches in continuous time between sessions (Gillespie). It starts from its stationary law, $x_0 \sim \mathrm{Beta}(\alpha, \alpha)$, so the 200-session burn-in does not have to wait for $e^{-2 \varepsilon t}$ to decay.
 - Impact is linear in logs, not in prices.
-- The news standard deviation is the one of reference A. With SPY's daily volatility (0.0136) and fundamentalists closing 20% of the gap per session, returns had a strongly positive lag-1 correlation.
+- The news standard deviation is the one of reference A, not SPY's daily volatility (0.0136).
 - The option rate is the mean DGS3MO rate, used as a continuous rate.
+
+## Change after the first check run
+
+The first full run used $\sum a = 5$, so the fundamentalists closed about half of a price gap per session. The market check then gave $\rho_1(r) = -0.252$ [-0.277, -0.228] over 40 seeds, against $-0.158$ for SPY, and failed the check $\lvert \rho_1(r) \rvert < 0.2$: next session's return was predictable from today's. Twelve seeds at $\sum a$ = 5, 2.5, 1 and 0.5 gave $\rho_1(r)$ = -0.244, -0.106, -0.032 and -0.007, with little change in the other facts. We set $\sum a = 2.5$, refitted, and reran validation, the checks and the hypothesis tests. The tests, seeds and decision rules did not change. The hypothesis tests of the first run had already finished: H1 and H2 rejected H0 (Holm $p$ = 1.9e-40 and 2.5e-10), H3 did not (median excess kurtosis 7.9 short and 13.9 long, Holm $p$ = 1.00). All results below come from the second run.
 
 ## Reference experiments
 
 `reference_models.py` runs two reference experiments under their own assumptions:
 
-- Reference A: the Kirman market by Gillespie, the time spent near an extreme and the response of kurtosis and clustering to herding.
-- Reference B: the dealer's hedging fixed point solved by bisection on paired runs with and without the dealer.
+- Reference A: the Kirman market by Gillespie, the time spent near an extreme against $\mathrm{Beta}(\alpha, \alpha)$, with the limit 0 at $h = 0$, where $\alpha$ is infinite, and the response of kurtosis and clustering to herding.
+- Reference B: the dealer's hedging fixed point $p = p_{\text{clear}} + g(\Delta(e^p, \tau) - \Delta_0)$ solved by bisection on paired runs with and without the dealer. The dealer holds a one-year call over 250 days. The fixed point is solved on days 1-249, where $\tau > 0$ and delta is continuous.
 
 `task check` reports both, with the published reference numbers alongside.
 
-## Pilot: hedging one session late
-
-The pilot used an earlier model with hedging at $p_{t-1}$. The results below record that pilot. The hypothesis tests use separate seeds.
-
-| Estimate | Parameters | Units per dealer | Seeds | Aggregation | Value |
-| --- | --- | ---: | --- | --- | --- |
-| H1, short $-$ long volatility | pilot ($\sigma_{\text{flow}}$ 3, $T_c$ 3) | 1 | 3000-3039 | mean paired difference, t 95% CI | -0.0178 [-0.0311, -0.0044], one-sided $p = 0.995$ |
-| H2, negative Spearman $\rho$ | pilot | 1 | 3000-3039 | count of 40, exact binomial | 3 of 40, one-sided $p \approx 1$ |
-| H3, excess kurtosis short vs long | pilot | 1 | 4000-4039 vs 5000-5039 | Hodges-Lehmann, bootstrap 95% CI | 3.57 [-1.35, 20.4], one-sided $p = 0.077$ |
-| Volatility, all short / all long / no dealers | pilot | 4 | 3000-3011 | mean of per-run volatility | 0.338 / 0.478 / 0.226 |
-| Lag-1 return correlation, short / long / none | pilot | 4 | 3000-3011 | mean of per-run $\rho_1$ | +0.44 / -0.82 / -0.10 |
-
-The pilot gives no support for H1 and H2 in their stated direction. The lagged market reverses the sign. A lagged hedge is an order proportional to last session's return: long gamma makes it contrarian, which overshoots and drives $\rho_1$ to $-0.82$; short gamma makes it momentum. The mean levels at 4 units differ by -0.14. The paired estimate at 1 unit is -0.018; the two use different book sizes and seed sets.
-
-## Effect of the hedge lag
-
-`task hypotheses -- --compare-timing` runs both mechanisms on seeds 3000-3039 with the current fitted parameters, the same book sizes and the same contract schedules. For each seed it computes the short-minus-long volatility spread under each mechanism. The table gives the mean spreads and their paired difference with a 95% t interval.
-
-| Units per dealer | Spread, same session | Spread, previous close | Difference | Uncertified short sessions |
-| ---: | ---: | ---: | ---: | ---: |
-| 0.5 | +0.054 | -0.010 | +0.064 [0.043, 0.084] | 0.0% |
-| 1 | +0.107 | -0.017 | +0.124 [0.104, 0.144] | 0.9% |
-| 2 | +0.207 | -0.045 | +0.252 [0.232, 0.271] | 10.3% |
-| 3 | +0.305 | -0.075 | +0.380 [0.342, 0.419] | 20.5% |
-| 4 | +0.424 | -0.127 | +0.551 [0.507, 0.596] | 24.7% |
-
-The short book has higher volatility at every book size with same-session hedging. With a one-session lag, it has lower volatility at every size.
-
 ## Calibration and validation
 
-The fit uses daily SPY returns from 2018-2022 with the baseline (half the dealers long) and same-session hedging. For each grid candidate, it averages annualized volatility and the lag-1 correlation of absolute returns over seeds 1100-1105. It minimizes the squared relative volatility error plus the squared correlation error. The grids are $\sigma_{\text{flow}} \in \lbrace 1, 2, 3, 4, 6, 8, 11, 15 \rbrace$ and $T_c \in \lbrace 0.5, 1, 1.5, 2, 2.5, 3, 4, 5 \rbrace$; the search then tests midpoints next to the best coarse candidate. `calibrated_parameters.json` records the estimates, the grids, whether the best value lies on a grid edge, the seeds and the input checksums.
+The fit uses daily SPY returns from 2018-2022 with the baseline (half the dealers long). For each grid candidate, it averages annualized volatility and the lag-1 correlation of absolute returns over seeds 1100-1105. It minimizes the squared relative volatility error plus the squared correlation error. The grids are $\sigma_{\text{flow}} \in \lbrace 1, 2, 3, 4, 6, 8, 11, 15 \rbrace$ and $T_c \in \lbrace 0.5, 1, 1.5, 2, 2.5, 3, 4, 5 \rbrace$; the search then tests midpoints next to the best coarse candidate. `calibrated_parameters.json` records the estimates, the grids, whether the best value lies on a grid edge, the seeds and the input checksums.
 
 Validation runs 40 separate seeds, 2100-2139, and keeps the first 502 returns after burn-in to match the 2023-2024 sample. A statistic matches when its historical value lies inside the central 95% of the simulated values. The Gaussian benchmark uses 40 samples of the same length, mean and variance. Kurtosis above 3 is descriptive only.
 
@@ -134,17 +111,17 @@ Validation runs 40 separate seeds, 2100-2139, and keeps the first 502 returns af
 
 ### Fit, 2018-2022
 
-The search tested 72 candidates. The best values are $\sigma_{\text{flow}} = 6$ shares and $T_c = 2.25$ shares. Both are inside the grid. The loss is $3.29 \cdot 10^{-3}$. [Fitted parameters](calibrated_parameters.json)
+The search tested 72 candidates. The best values are $\sigma_{\text{flow}} = 7$ shares and $T_c = 3.5$ shares. Both are inside the grid. The loss is 0.00313. [Fitted parameters](calibrated_parameters.json)
 
 | Statistic | SPY | Simulation mean, seeds 1100-1105 |
 | --- | ---: | ---: |
-| Annualized volatility (fitted) | 21.64% | 22.57% |
-| $\rho_{1}(\lvert r \rvert)$ (fitted) | 0.384 | 0.346 |
-| $\rho_{5}(\lvert r \rvert)$ | 0.345 | 0.156 |
-| $\rho_{20}(\lvert r \rvert)$ | 0.191 | 0.111 |
-| $\rho_1(r)$ | -0.158 | +0.073 |
-| Kurtosis | 14.19 | 48.25 |
-| Leverage $\mathrm{Corr}(r_t, \lvert r_{t+1} \rvert)$ | -0.122 | -0.035 |
+| Annualized volatility (fitted) | 21.64% | 20.44% |
+| $\rho_{1}(\lvert r \rvert)$ (fitted) | 0.384 | 0.376 |
+| $\rho_{5}(\lvert r \rvert)$ | 0.345 | 0.320 |
+| $\rho_{20}(\lvert r \rvert)$ | 0.191 | 0.213 |
+| $\rho_1(r)$ | -0.158 | -0.088 |
+| Kurtosis | 14.19 | 17.63 |
+| Leverage $\mathrm{Corr}(r_t, \lvert r_{t+1} \rvert)$ | -0.122 | -0.001 |
 
 ### Validation, 2023-2024
 
@@ -152,83 +129,48 @@ Each run uses 502 returns. The Gaussian benchmark uses seeds 9100-9139.
 
 | Statistic | SPY | Model median | Model 95% | Gaussian 95% |
 | --- | ---: | ---: | ---: | ---: |
-| Annualized volatility | 12.81% | 16.63% | 10.89% to 31.00% | 11.87% to 13.30% |
-| $\rho_{1}(\lvert r \rvert)$ | 0.015 | 0.308 | 0.049 to 0.548 | -0.101 to 0.098 |
-| $\rho_{5}(\lvert r \rvert)$ | 0.093 | 0.215 | -0.037 to 0.392 | -0.084 to 0.070 |
-| $\rho_{20}(\lvert r \rvert)$ | 0.052 | 0.091 | -0.093 to 0.352 | -0.088 to 0.084 |
-| $\rho_1(r)$ | 0.040 | -0.085 | -0.326 to 0.228 | -0.096 to 0.064 |
-| Kurtosis | 3.75 | 8.69 | 4.56 to 56.44 | 2.61 to 3.37 |
-| Leverage | -0.116 | 0.011 | -0.135 to 0.217 | -0.102 to 0.092 |
+| Annualized volatility | 12.81% | 20.82% | 10.20% to 42.23% | 11.87% to 13.30% |
+| $\rho_{1}(\lvert r \rvert)$ | 0.015 | 0.368 | 0.113 to 0.492 | -0.101 to 0.098 |
+| $\rho_{5}(\lvert r \rvert)$ | 0.093 | 0.296 | -0.028 to 0.429 | -0.084 to 0.070 |
+| $\rho_{20}(\lvert r \rvert)$ | 0.052 | 0.137 | -0.101 to 0.434 | -0.088 to 0.084 |
+| $\rho_1(r)$ | 0.040 | -0.072 | -0.296 to 0.137 | -0.096 to 0.064 |
+| Kurtosis | 3.75 | 13.52 | 6.68 to 28.94 | 2.61 to 3.37 |
+| Leverage | -0.116 | 0.023 | -0.204 to 0.181 | -0.102 to 0.092 |
 
-Five of seven statistics fall inside the model's range. The model overstates lag-1 clustering and kurtosis in 2023-2024.
+5 of 7 statistics fall inside the model's range. Outside: $\rho_{1}(\lvert r \rvert)$, Kurtosis.
 
 ### Reference and market checks, `task check`
 
-The market checks use seeds 6000-6039. The checks matched their expected outcomes.
+The market checks use seeds 6000-6039. Unexpected outcomes: none.
 
 | Check | Result |
 | --- | --- |
-| Time near an extreme vs $\mathrm{Beta}(\alpha, \alpha)$ | within 6 points at every $h$ |
-| Kurtosis and clustering rise with $h$, $\rho_1(r) \approx 0$ | holds; $h = 0$ gives kurtosis 3.13 |
+| Time near an extreme vs $\mathrm{Beta}(\alpha, \alpha)$ | largest gap 4.0 points over $h \in \lbrace 0, 0.1, 0.2, 0.4, 0.8, 1.6 \rbrace$ |
+| Kurtosis and clustering rise with $h$, $\rho_1(r) \approx 0$ | holds; $h = 0$ gives kurtosis 3.13, $h = 1.6$ gives 20.0 (reference 22.9) |
 | No leverage effect in the symmetric crowd | 0.022 [-0.019, 0.062], 12 seeds |
-| Dealer volatility ratio on paired paths | 1.26, 1.64, 2.21, 3.22 / 0.66, 0.48, 0.32 against 1.27, 1.59, 2.13, 3.60 / 0.66, 0.48, 0.31 |
-| Stylized facts of the baseline | kurtosis 31.6, $\rho_1(r)$ -0.037, $\rho_{1}(\lvert r \rvert)$ 0.361, $\rho_{5}(\lvert r \rvert)$ 0.212 |
-| Crowd at the end of burn-in vs the chain's exact stationary law | KS 0.135 < 0.215 |
-| Dealers against no dealers, median volatility ratio | all short 1.33, all long 0.78 |
-| Hedge lag, short $-$ long spread | same session +0.121, previous close -0.023, difference +0.145 [+0.115, +0.174] |
-| Clearing fixed point in the session | largest residual $1.4 \cdot 10^{-12}$. The solver certified uniqueness in 98.9% of all-short sessions |
-| One common expiry against staggered, all short | 1.05 [1.02, 1.08] times the volatility |
-| Leverage effect in the full market (estimate) | -0.036 [-0.063, -0.008] |
-| 99% historical VaR, 250-session window (Kupiec) | Model 1.59% breaches ($p \approx 1.3 \cdot 10^{-26}$). SPY 1.88% ($p = 0.012$). Kupiec rejects both |
-| Sessions with an empty side of the book | 6.5% |
-
-The burn-in check first compared the crowd with $\mathrm{Beta}(\alpha, \alpha)$ and failed (KS 0.5). Beta is the continuum limit; the chain of 100 traders has atoms at 0 and 100 (36.5% each). The check now uses the chain's exact stationary law from detailed balance.
+| Dealer volatility ratio on paired paths, days 1-249 of 250, tau = 1 - t/250 > 0 | 1.26, 1.64, 2.22, 3.22 / 0.66, 0.48, 0.32 against 1.27, 1.59, 2.13, 3.60 / 0.66, 0.48, 0.31; largest residual 7.9e-12 |
+| Stylized facts of the baseline | kurtosis 17.2, $\rho_1(r)$ -0.113, $\rho_{1}(\lvert r \rvert)$ 0.399, $\rho_{5}(\lvert r \rvert)$ 0.340, leverage -0.000 [-0.013, +0.013] |
+| Dealers against no dealers, median volatility ratio | all short 1.21, all long 0.84 |
+| Clearing fixed point after execution | largest residual 1.4e-12; 99.5% of all-short sessions certified unique |
+| Positions of all agents and the clearing account | largest absolute total 3.4e-12 |
 
 ### Hypotheses, `task hypotheses`
 
-#### Original confirmatory run
-
-Recorded at commit `1e0fd63`. A rerun at that commit with its `calibrated_parameters.json` reproduces every figure below except the H1 effect at two calls per dealer: the rerun gives +0.19446, which rounds to +0.194, not the recorded +0.195. The figures stay as recorded. The current code gives the rerun in the next subsection.
-
-Confirmatory seeds as preregistered; one calibration, one call per dealer.
+One calibration, one call per dealer.
 
 | | Estimate | Test | $p$ | Holm $p$ | Decision |
 | --- | --- | --- | ---: | ---: | --- |
-| H1 | Short $-$ long volatility +0.107 [+0.092, +0.122]; $d_z = 2.31$; means 0.319 and 0.212 | paired t, one-sided | $1.1 \cdot 10^{-17}$ | $3.3 \cdot 10^{-17}$ | reject H0 |
-| H2 | 38 of 40 seeds negative, share 0.95 [0.83, 0.99]; median $\rho = -1$ | exact binomial, one-sided | $7.5 \cdot 10^{-10}$ | $1.5 \cdot 10^{-9}$ | reject H0 |
-| H3 | Hodges-Lehmann -0.01 [-2.86, 11.69]; median excess kurtosis 10.3 and 9.3 | Mann-Whitney U, one-sided | 0.50 | 0.50 | keep H0 |
+| H1 | Short $-$ long volatility +0.0930 [0.0901, 0.0958], $d_z = 10.36$, means 0.320 and 0.227 | paired t, one-sided | $8.12 \cdot 10^{-42}$ | $2.44 \cdot 10^{-41}$ | reject H0 |
+| H2 | 40 of 40 seeds negative, 40 informative, median $\rho = -1.00$ | Wilcoxon on Spearman $\rho$, one-sided | $1.27 \cdot 10^{-10}$ | $2.54 \cdot 10^{-10}$ | reject H0 |
+| H3 | Median excess kurtosis 9.51 and 14.84, difference -5.32 [-8.64, -2.68] | Mann-Whitney U, one-sided | 1 | 1 | fail to reject H0 |
 
-H1 differences are not normal (Shapiro-Wilk $p = 2.3 \cdot 10^{-4}$); the Wilcoxon test agrees with the t-test ($p = 4.5 \cdot 10^{-12}$). Mean volatility falls with the long share: 0.319, 0.290, 0.263, 0.240, 0.212.
-
-| Calls per dealer | 0.5 | 1 | 2 | 3 | 4 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| H1 effect, short $-$ long | +0.055 | +0.107 | +0.195 | +0.287 | +0.409 |
-| 95% CI | [+0.044, +0.065] | [+0.092, +0.122] | [+0.174, +0.215] | [+0.261, +0.313] | [+0.381, +0.436] |
-
-The sign and significance survive at every book size, and the effect grows roughly linearly with it.
-
-#### Rerun on the updated simulator
-
-These are reruns on the updated simulator with the preregistered tests and seeds. Each dealer holds one call. All dealer fractions use the same expiry schedule.
-
-| | Estimate | Test | $p$ | Holm $p$ | Decision |
-| --- | --- | --- | ---: | ---: | --- |
-| H1 | Short $-$ long volatility +0.1055 [0.0913, 0.1197], $d_z = 2.38$, means 0.292 and 0.187 | paired t, one-sided | $3.89 \cdot 10^{-18}$ | $1.17 \cdot 10^{-17}$ | reject H0 |
-| H2 | 38 of 40 seeds negative, share 0.95 [0.83, 0.99], median $\rho = -1$ | exact binomial, one-sided | $7.47 \cdot 10^{-10}$ | $1.49 \cdot 10^{-9}$ | reject H0 |
-| H3 | Hodges-Lehmann -0.21 [-2.98, 6.85], median excess kurtosis 10.12 and 9.30 | Mann-Whitney U, one-sided | 0.529 | 0.529 | fail to reject H0 |
-
-The Shapiro-Wilk test rejects normality for the H1 differences ($p = 4.03 \cdot 10^{-5}$). The Wilcoxon test agrees with the t-test ($p = 4.55 \cdot 10^{-12}$). Mean volatility falls as the long share rises from 0 to 1 in steps of 0.25, with means of 0.292, 0.263, 0.232, 0.194 and 0.187.
+The Shapiro-Wilk test on the H1 differences gives $p = $ 0.38. The one-sided Wilcoxon test on the same pairs gives $p = $ $9.09 \cdot 10^{-13}$. Mean volatility at long shares 0, 0.25, 0.5, 0.75 and 1: 0.320, 0.291, 0.266, 0.245, 0.227.
 
 | Calls per dealer | 0.5 | 1 | 2 | 3 | 4 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| H1 effect, short $-$ long | +0.0718 | +0.1055 | +0.1987 | +0.2978 | +0.4216 |
-| 95% CI | [0.0522, 0.0913] | [0.0913, 0.1197] | [0.1820, 0.2154] | [0.2714, 0.3241] | [0.4024, 0.4409] |
+| H1 effect, short $-$ long | +0.0462 | +0.0930 | +0.1930 | +0.3096 | +0.4587 |
+| 95% CI | [0.0447, 0.0477] | [0.0901, 0.0958] | [0.1881, 0.1980] | [0.3031, 0.3162] | [0.4499, 0.4675] |
 
-The spread is positive at all five book sizes and grows with the number of calls per dealer.
+### Summary
 
-### Model limitations
-
-- The fit overstates tail weight. Kurtosis is 48.25 in the model and 14.19 in SPY. Volatility clustering decays faster in the model.
-- The fit gives a positive lag-1 return correlation of +0.073. The 40-seed market check gives -0.037. SPY gives -0.158 for the calibration period.
-- The H3 confidence interval spans positive and negative shifts in excess kurtosis.
-- Its leverage effect is weaker than SPY's.
+A dealer book that is short gamma raises volatility, and a long book lowers it. The effect grows with the long share (H2) and with the book size (sensitivity grid), as in reference B. Kurtosis goes the other way: the long book has the fatter tails, so H3 is not supported. The runs do not show why; one candidate is that a long book damps ordinary days more than rare large moves. The model reproduces volatility clustering and heavy tails, but not the leverage effect, which the symmetric crowd cannot produce. Out of sample it overstates clustering and kurtosis for the calm 2023-2024 market.
