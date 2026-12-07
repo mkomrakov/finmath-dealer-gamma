@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """Build the SQLite database for the dealer gamma project"""
 
-import argparse
 from collections import deque
 from contextlib import closing
 import csv
@@ -91,8 +89,7 @@ def validate_spy_sessions(observations):
     if observed != expected:
         missing = ", ".join(map(str, sorted(expected - observed))) or "none"
         unexpected = ", ".join(map(str, sorted(observed - expected))) or "none"
-        raise ValueError(f"SPY trading dates do not match the NYSE Arca calendar. "
-                         f"Missing: {missing}. Unexpected: {unexpected}.")
+        raise ValueError(f"SPY trading dates do not match the NYSE Arca calendar. Missing: {missing}. Unexpected: {unexpected}.")
 
 
 def spy_metrics(observations):
@@ -128,6 +125,13 @@ def spy_metrics(observations):
 
 
 def build_database(spy_csv, spy_input_url, output, *, summary_only):
+    """Build the database at ``output``; ``summary_only`` stores period statistics without daily SPY prices
+
+    The tracked snapshot ``data/calibration.sqlite3`` may hold only the summary, daily prices stay in ``data/local/``
+    """
+    output = Path(output)
+    if not summary_only and output.resolve() == ROOT / "data" / "calibration.sqlite3":
+        raise ValueError("Write the daily SPY database to data/local/, the tracked snapshot holds only the summary.")
     prices, spy_hash = read_series(spy_csv, "Date", "Adj Close")
     yields, fred_hash = read_series(
         ROOT / "data" / "treasury_3m.csv", "observation_date", "DGS3MO", allow_missing=True
@@ -174,23 +178,3 @@ def build_database(spy_csv, spy_input_url, output, *, summary_only):
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise ValueError("Database foreign key check failed.")
         temp_database.replace(output)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--spy-csv", required=True, type=Path, help="CSV path with Date and Adj Close columns.")
-    parser.add_argument("--spy-input-url", default=SPY_URL, help="Source URL for the SPY input file.")
-    parser.add_argument("--output", type=Path, default=ROOT / "data" / "local" / "calibration.sqlite3")
-    parser.add_argument("--summary-only", action="store_true", help="Store period statistics for SPY.")
-    args = parser.parse_args()
-    if not args.summary_only and args.output.resolve() == ROOT / "data" / "calibration.sqlite3":
-        parser.error("Use a local output path for the daily SPY database.")
-    try:
-        build_database(args.spy_csv, args.spy_input_url, args.output, summary_only=args.summary_only)
-    except (OSError, ValueError, sqlite3.Error) as exc:
-        parser.exit(1, f"Database build failed. {exc}\n")
-    print(f"Built {args.output}")
-
-
-if __name__ == "__main__":
-    main()

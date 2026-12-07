@@ -2,35 +2,47 @@
 
 This project studies how option dealers' delta hedges affect volatility as dealer gamma changes. The market has six agent types: a Kirman crowd, fundamentalists, chartists, noise traders, Leland option dealers and market makers. The repository includes market data for calibration. [Model description](MODEL.md)
 
-## Run with Task
+## Layout
 
-Install [Task](https://taskfile.dev/docs/installation) and [uv](https://docs.astral.sh/uv/). Run the commands from the repository root.
+| Path | Contents |
+| --- | --- |
+| `src/dealer_gamma/` | The building blocks: data import (`build_database`), agents, pricing, clearing (`exchange`), the simulator (`market_model`), the reference models, the grid search and validation (`calibrate_model`), the checks and the hypothesis tests. |
+| `research.ipynb` | The study. It runs every step in order with the blocks above and saves each report. |
+| `calibrated_parameters.json` | The reference fit. The notebook refits and checks that it gets this file again. |
+| `data/` | DGS3MO yields and the summary snapshot `calibration.sqlite3`. Daily SPY prices and every generated file go to `data/local/`, which git ignores. |
+| `MODEL.md` | The model, the fixed hypotheses and the results. |
+| `tests/` | Unit tests of the blocks. |
+
+## Run the study
+
+Install [uv](https://docs.astral.sh/uv/) and run the commands from the repository root. uv installs Python 3.14 if needed.
 
 ```sh
-task --list
-task run
-task run -- --seed 101 --long-fraction 0.75 --output data/local/model/long.csv
-task test
+uv sync --locked --group notebook --group analysis
+uv run --locked --group notebook --group analysis jupyter lab research.ipynb
 ```
 
-`task run` saves the baseline simulation as a CSV in `data/local/model/`.
+Run all cells. The notebook downloads the archived SPY CSV to `data/local/spy.csv` and checks its SHA-256. It builds `data/local/calibration.sqlite3` and fits the model. Then it runs the baseline simulation, the validation, the checks and the hypothesis tests, and saves each result to `data/local/model/`:
 
-Download the SPY CSV as shown in [Build the daily database](#build-the-daily-database) before running `task db:build`. `task run:fit` writes `calibrated_parameters.json` at the repository root, the one parameter file that the simulator, validation, checks, hypothesis tests and notebook read by default. The other tasks save JSON files to `data/local/model/`.
+| File | Step |
+| --- | --- |
+| `fit.json` | Method-of-moments fit on 2018-2022. It must equal `calibrated_parameters.json`. |
+| `baseline.csv` | One run with seed 4200 and half of the dealers long. |
+| `validation.json` | Out-of-sample comparison with 2023-2024. |
+| `checks.json` | The two reference experiments and the market checks. |
+| `hypotheses.json` | H1-H3 and the sensitivity grid. |
+
+The checks and the hypothesis tests run their simulations in parallel on all CPU cores. They use SciPy from the `analysis` group. The `notebook` group adds JupyterLab and Matplotlib. The simulator and the calibration use only the standard library.
+
+If a deliberate model change moves the fit, the notebook stops and names the keys that differ. Copy `data/local/model/fit.json` over `calibrated_parameters.json` and run it again.
+
+Run the unit tests with:
 
 ```sh
-task db:build
-task run:fit
-task run:validate
-task check
-task hypotheses
-task run:notebook
+uv run --locked python -m unittest discover -s tests
 ```
 
-`task check` runs the two reference experiments and the market checks and writes `data/local/model/checks.json`. `task hypotheses` tests the hypotheses H1–H3, repeats H1 across five book sizes and writes `data/local/model/hypotheses.json`. Both use SciPy from the `analysis` dependency group. The simulator and calibration use only the standard library.
-
-Use `DATABASE=path/to/file.sqlite3` to choose another database for the build, fit, or validation. To use another SPY CSV, set `SPY_CSV` to its path and `SPY_INPUT_URL` to its source URL. `task run:notebook` opens the notebook in JupyterLab.
-
-## Open the calibration database
+## The calibration database
 
 The SQLite snapshot at `data/calibration.sqlite3` contains DGS3MO yields and SPY summary statistics. Query it with the SQLite command line.
 
@@ -44,37 +56,21 @@ sqlite3 -readonly -header -column data/calibration.sqlite3 \
 | Calibration | 2018-2022 | 1,259 | 21.64% | 0.384 | 1.31% |
 | Validation | 2023-2024 | 502 | 12.81% | 0.015 | 5.23% |
 
-Keep daily SPY prices and returns in your local database. See the [Yahoo Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html).
+Keep daily SPY prices and returns in your local database. See the [Yahoo Terms of Service](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html). `build_database` refuses to write daily prices to the tracked snapshot.
 
-## Build the daily database
+The importer needs a `Date` column with ISO dates and an `Adj Close` column with prices adjusted for cash dividends and splits. It checks every 2018–2024 trading date against the NYSE Arca calendar, including early closes. It reads Treasury yields from `data/treasury_3m.csv` and replaces the output file only after the database passes its integrity checks. To rebuild the snapshot after the notebook has downloaded the SPY CSV:
 
-The model is the `dealer_gamma` package in `src/`. Its command-line modules use only the Python 3.14 standard library. Run `uv sync` to create the environment and install the package in editable mode. uv installs Python 3.14 if needed. [uv documentation](https://docs.astral.sh/uv/)
+```python
+from pathlib import Path
+from dealer_gamma.build_database import build_database
 
-Use a `Date` column with ISO dates and an `Adj Close` column with prices adjusted for cash dividends and splits. The builder checks every 2018–2024 trading date against the NYSE Arca calendar, including early closes. The example downloads the Yahoo Finance CSV used for the snapshot.
-
-```sh
-mkdir -p data/local
-spy_input_url='https://raw.githubusercontent.com/Setooooo/etf-insight/25eafd054ddb16d5471761312a0c852a672d6431/data/raw/SPY.csv'
-curl --fail --location "$spy_input_url" --output data/local/spy.csv
-uv run python -m dealer_gamma.build_database --spy-csv data/local/spy.csv --spy-input-url "$spy_input_url"
-sqlite3 -readonly -header -column data/local/calibration.sqlite3 \
-  'SELECT * FROM market_daily ORDER BY trade_date DESC LIMIT 5;'
+spy_input_url = "https://raw.githubusercontent.com/Setooooo/etf-insight/25eafd054ddb16d5471761312a0c852a672d6431/data/raw/SPY.csv"
+build_database(Path("data/local/spy.csv"), spy_input_url, Path("data/calibration.sqlite3"), summary_only=True)
 ```
 
-The script reads Treasury yields from `data/treasury_3m.csv`. It replaces the output file after the database passes its integrity checks. Add `--summary-only --output data/calibration.sqlite3` to rebuild the repository snapshot. Git ignores `data/local/`.
+## Use the simulator
 
-## Run the fitted model
-
-A run lasts 1,400 sessions, including 200 for burn-in. This example uses the saved parameters. With a long fraction of `0.5`, 20 of the 40 dealers are long. Add `--units-per-dealer 2` for a larger book or `--no-dealers` for the market without dealers.
-
-```sh
-uv run python -m dealer_gamma.market_model --seed 4200 --long-fraction 0.5 \
-  --output data/local/model/baseline.csv
-```
-
-Each CSV row records the session price, its log return and the 20-session volatility, the optimist share of the crowd and the fundamental value. It gives the net taker order, the volume filled by the makers' book and by the clearing account, and the clearing account's position `clearing_shares`. The remaining fields give dealer gamma, whether the clearing root was certified unique, the clearing residual, and `<group>_shares` for each agent group. The positions of the groups and the clearing account sum to zero. Empty cells mark undefined values, such as the clearing certificate of a market without dealers. Select `in_analysis = 1` to skip burn-in.
-
-In Python or the notebook, `simulate(parameters, seed=..., long_fraction=..., units_per_dealer=..., with_dealers=...)` yields one record per session.
+A run lasts 1,400 sessions, including 200 for burn-in. `simulate(parameters, seed=..., long_fraction=..., units_per_dealer=..., with_dealers=...)` yields one record per session. With a long fraction of `0.5`, 20 of the 40 dealers are long.
 
 ```python
 from dealer_gamma.market_model import load_parameters, simulate, write_csv
@@ -83,30 +79,7 @@ history = simulate(load_parameters(), seed=4200, long_fraction=0.0, units_per_de
 write_csv(history, "data/local/model/short.csv")
 ```
 
-## Fit and validate the model locally
-
-Build the daily SQLite database first. Fit on data from 2018 through 2022 and validate on data from 2023 through 2024.
-
-```sh
-uv run python -m dealer_gamma.calibrate_model fit
-uv run python -m dealer_gamma.calibrate_model validate
-```
-
-The fit writes `calibrated_parameters.json` at the repository root. Validation reads it and saves `data/local/model/validation.json`. Pass `--output` or `--parameters` to use another file.
-
-## Read the research notebook
-
-`research.ipynb` checks and prepares the data, explores returns, explains the model, and shows the fit, validation, checks and hypothesis tests. It uses the same simulation code as the command line. If the archived SPY CSV is missing, the notebook downloads it to `data/local/`. It opens `data/local/calibration.sqlite3` read-only and loads the reports that the tasks write, so build the database and run the tasks first. The `notebook` dependency group includes Jupyter and Matplotlib. The `analysis` group adds SciPy.
-
-```sh
-task db:build
-task run:fit
-task run:validate
-task check
-task hypotheses
-uv sync --group notebook --group analysis
-uv run --group notebook --group analysis jupyter lab research.ipynb
-```
+Each CSV row records the session price, its log return and the 20-session volatility, the optimist share of the crowd and the fundamental value. It gives the net taker order, the volume filled by the makers' book and by the clearing account, and the clearing account's position `clearing_shares`. The remaining fields give dealer gamma, whether the clearing root was certified unique, the clearing residual, and `<group>_shares` for each agent group. The positions of the groups and the clearing account sum to zero. Empty cells mark undefined values, such as the clearing certificate of a market without dealers. Select `in_analysis = 1` to skip burn-in.
 
 ## Change the database queries
 

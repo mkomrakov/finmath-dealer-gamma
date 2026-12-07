@@ -4,7 +4,7 @@ The model asks how the side of the option dealers' gamma affects stock volatilit
 
 ## Hypotheses
 
-The hypotheses, tests and seeds below are fixed before the runs that test them. The metric is the annualized realized volatility of the price over the 1,200 sessions after a 200-session burn-in. Every configuration has 40 replications. The Holm correction at $\alpha = 0.05$ covers the three primary p-values. `task hypotheses` runs the tests and writes `data/local/model/hypotheses.json`.
+The hypotheses, tests and seeds below are fixed before the runs that test them. The metric is the annualized realized volatility of the price over the 1,200 sessions after a 200-session burn-in. Every configuration has 40 replications. The Holm correction at $\alpha = 0.05$ covers the three primary p-values. Section 9 of `research.ipynb` runs the tests and writes `data/local/model/hypotheses.json`.
 
 | | Hypothesis | Primary test | Estimate | Seeds |
 | --- | --- | --- | --- | --- |
@@ -99,7 +99,7 @@ The first full run used $\sum a = 5$, so the fundamentalists closed about half o
 - Reference A: the Kirman market by Gillespie, the time spent near an extreme against $\mathrm{Beta}(\alpha, \alpha)$, with the limit 0 at $h = 0$, where $\alpha$ is infinite, and the response of kurtosis and clustering to herding.
 - Reference B: the dealer's hedging fixed point $p = p_{\text{clear}} + g(\Delta(e^p, \tau) - \Delta_0)$ solved by bisection on paired runs with and without the dealer. The dealer holds a one-year call over 250 days. The fixed point is solved on days 1-249, where $\tau > 0$ and delta is continuous.
 
-`task check` reports both, with the published reference numbers alongside.
+Section 8 of `research.ipynb` reports both, with the published reference numbers alongside.
 
 ## Calibration and validation
 
@@ -139,7 +139,7 @@ Each run uses 502 returns. The Gaussian benchmark uses seeds 9100-9139.
 
 5 of 7 statistics fall inside the model's range. Outside: $\rho_{1}(\lvert r \rvert)$, Kurtosis.
 
-### Reference and market checks, `task check`
+### Reference and market checks
 
 The market checks use seeds 6000-6039. Unexpected outcomes: none.
 
@@ -154,7 +154,7 @@ The market checks use seeds 6000-6039. Unexpected outcomes: none.
 | Clearing fixed point after execution | largest residual 1.4e-12; 99.5% of all-short sessions certified unique |
 | Positions of all agents and the clearing account | largest absolute total 3.4e-12 |
 
-### Hypotheses, `task hypotheses`
+### Hypotheses
 
 One calibration, one call per dealer.
 

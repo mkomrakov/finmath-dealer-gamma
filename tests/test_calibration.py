@@ -5,21 +5,16 @@ import unittest
 from unittest import mock
 
 from dealer_gamma import calibrate_model
-from dealer_gamma.calibrate_model import fit, return_statistics, validate
-from dealer_gamma.market_model import Parameters, simulate
+from dealer_gamma.calibrate_model import fit_sample, return_statistics, validation_diagnostics
+from dealer_gamma.market_model import simulate
 
 
 SMALL_GRIDS = {"noise_flow_std": (2.0, 4.0), "crowd_position": (1.0, 2.0)}
 _RNG = random.Random(4)
 SAMPLE = [_RNG.gauss(0.0003, 0.012) for _ in range(300)]
-PERIOD = {"start": "2018-01-01", "end": "2018-12-31", "returns": len(SAMPLE)}
 FACTS = {"annualized_volatility", "kurtosis", "excess_kurtosis", "return_lag1_correlation",
          "abs_return_lag1_correlation", "abs_return_lag5_correlation", "abs_return_lag20_correlation",
          "leverage_correlation"}
-
-
-def fake_history(path, period):
-    return SAMPLE, PERIOD, 0.013, {"SPY": "0" * 64}
 
 
 def short_simulate(*args, **kwargs):
@@ -34,7 +29,6 @@ class CalibrationTests(unittest.TestCase):
             mock.patch.object(calibrate_model, "FIT_SEEDS", (1,)),
             mock.patch.object(calibrate_model, "VALIDATION_SEEDS", (2, 3, 4)),
             mock.patch.object(calibrate_model, "GAUSSIAN_SEEDS", (5, 6, 7)),
-            mock.patch.object(calibrate_model, "read_history", fake_history),
             mock.patch.object(calibrate_model, "ANALYSIS_STEPS", 400),
             mock.patch.object(calibrate_model, "simulate", short_simulate),
         ]
@@ -42,14 +36,15 @@ class CalibrationTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def test_fit_and_validation_report_both_parameters_and_all_facts(self):
-        result = fit("unused.sqlite3")
-        self.assertEqual(result["fitted_parameters"], ["noise_flow_std", "crowd_position"])
-        self.assertEqual(set(result["best_on_grid_edge"]), {"noise_flow_std", "crowd_position"})
-        self.assertEqual(result["parameters"]["fundamental_news_std_daily"], 0.0059)
-        report = validate("unused.sqlite3", Parameters(**result["parameters"]))
-        self.assertEqual(set(report["diagnostics"]), FACTS)
-        self.assertIn("gaussian_95_percent_interval", report["diagnostics"]["kurtosis"])
+    def test_fit_and_validation_cover_both_parameters_and_all_facts(self):
+        fitted, target, trials, coarse = fit_sample(SAMPLE, 0.013)
+        self.assertEqual(set(target), FACTS)
+        self.assertEqual(len(coarse), 2)
+        self.assertIn((fitted.noise_flow_std, fitted.crowd_position), trials)
+        self.assertEqual(fitted.fundamental_news_std_daily, 0.0059)
+        diagnostics = validation_diagnostics(SAMPLE, fitted)
+        self.assertEqual(set(diagnostics), FACTS)
+        self.assertIn("gaussian_95_percent_interval", diagnostics["kurtosis"])
 
     def test_degenerate_returns_raise_clear_errors(self):
         with self.assertRaisesRegex(ValueError, "constant"):

@@ -7,23 +7,18 @@ where each SPY statistic falls among the simulated ones and among Gaussian sampl
 """
 from decimal import Decimal
 from fractions import Fraction
-import argparse
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import replace
 from itertools import product
-import json
 from pathlib import Path
 import sqlite3
 import random
 from statistics import mean, median, quantiles, stdev
 from typing import TypedDict
 
-from . import PROJECT_ROOT
 from .db import calibration as queries
 from .facts import stylized_facts
-from .market_model import (
-    ANALYSIS_STEPS, BURN_IN, PARAMETERS_PATH, TOTAL_STEPS, Parameters, load_parameters, simulate,
-)
+from .market_model import ANALYSIS_STEPS, BURN_IN, Parameters, simulate
 from .reference_models import VALUE_NOISE
 
 
@@ -126,31 +121,6 @@ def fit_sample(returns, rate):
     return fitted, target, trials, coarse
 
 
-def fit(path):
-    returns, period, rate, sources = read_history(path, "calibration")
-    fitted, target, trials, _ = fit_sample(returns, rate)
-    names = tuple(SEARCH_GRIDS)
-    best = tuple(getattr(fitted, name) for name in names)
-    return {
-        "parameters": asdict(fitted),
-        "fitted_parameters": list(names),
-        "literature_parameters": {
-            "fundamental_news_std_daily": "sigma_eta = 0.0059, the daily news std of the Kirman reference"},
-        "data_parameters": ["fundamental_drift_daily", "risk_free_rate_annual", "initial_volatility_annual"],
-        "search_grids": {name: list(SEARCH_GRIDS[name]) for name in names},
-        "best_on_grid_edge": {name: value in (SEARCH_GRIDS[name][0], SEARCH_GRIDS[name][-1])
-                              for name, value in zip(names, best)},
-        "calibration_period": period,
-        "source_input_sha256": sources,
-        "calibration_seeds": FIT_SEEDS,
-        "burn_in_steps": BURN_IN,
-        "analysis_steps": ANALYSIS_STEPS,
-        "candidates_evaluated": len(trials),
-        "historical_statistics": target,
-        **trials[best],
-    }
-
-
 class MetricDiagnostics(TypedDict):
     historical: float
     simulation_median: float
@@ -160,8 +130,12 @@ class MetricDiagnostics(TypedDict):
     gaussian_95_percent_interval: list[Decimal | Fraction | float]
     historical_in_gaussian_interval: bool
 
-def validate(path, parameters):
-    returns, period, _, sources = read_history(path, "validation")
+def validation_diagnostics(returns, parameters):
+    """Where each statistic of the held-out returns falls among model runs and Gaussian samples of the same length
+
+    Each model run is cut to ``len(returns)`` post-burn-in returns. The Gaussian samples share the mean and
+    standard deviation of ``returns``
+    """
     historical = return_statistics(returns)
     length = len(returns)
     if length > ANALYSIS_STEPS:
@@ -186,44 +160,4 @@ def validate(path, parameters):
             "gaussian_95_percent_interval": [benchmark_cuts[0], benchmark_cuts[-1]],
             "historical_in_gaussian_interval": benchmark_cuts[0] <= actual <= benchmark_cuts[-1],
         }
-    tails = diagnostics["kurtosis"]
-    return {
-        "parameters": asdict(parameters),
-        "validation_period": period,
-        "source_input_sha256": sources,
-        "validation_seeds": VALIDATION_SEEDS,
-        "total_steps_per_run": TOTAL_STEPS,
-        "burn_in_steps": BURN_IN,
-        "comparison_steps_per_run": length,
-        "diagnostics": diagnostics,
-        "gaussian_seeds": GAUSSIAN_SEEDS,
-        "heavy_tails_descriptive": {"historical_kurtosis_above_3": tails["historical"] > 3,
-                                    "simulation_median_above_3": tails["simulation_median"] > 3},
-    }
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--database", type=Path, default=PROJECT_ROOT / "data" / "local" / "calibration.sqlite3")
-    commands = parser.add_subparsers(dest="command", required=True)
-    fit_parser = commands.add_parser("fit", help="Estimate the parameters from 2018-2022.")
-    fit_parser.add_argument("--output", type=Path, default=PARAMETERS_PATH)
-    validation_parser = commands.add_parser("validate", help="Check the fitted model on 2023-2024.")
-    validation_parser.add_argument("--parameters", type=Path, default=PARAMETERS_PATH)
-    validation_parser.add_argument("--output", type=Path,
-                                   default=PROJECT_ROOT / "data" / "local" / "model" / "validation.json")
-    args = parser.parse_args(argv)
-    try:
-        if args.command == "fit":
-            result = fit(args.database)
-        else:
-            result = validate(args.database, load_parameters(args.parameters))
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    except (KeyError, OSError, OverflowError, TypeError, ValueError, sqlite3.Error) as exc:
-        parser.exit(1, f"Model {args.command} failed. {exc}\n")
-    print(f"Wrote {args.output}")
-
-
-if __name__ == "__main__":
-    main()
+    return diagnostics

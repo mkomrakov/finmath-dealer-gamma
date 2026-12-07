@@ -1,10 +1,6 @@
 """The agents' rules, the dealers' hedges and the market's accounting"""
 
-import contextlib
 import csv
-from dataclasses import asdict
-import io
-import json
 import math
 from pathlib import Path
 import random
@@ -15,8 +11,8 @@ from dealer_gamma.agents import (
     Chartist, Dealer, Fundamentalist, KirmanTrader, NoiseTrader, View, build_market, dealers,
 )
 from dealer_gamma.market_model import (
-    BURN_IN, IMPACT, MARKET_COLUMNS, OPTION_TERM, TRADE_COST, VOLATILITY_FLOOR, Parameters, crowd_interaction, main,
-    simulate,
+    BURN_IN, IMPACT, MARKET_COLUMNS, OPTION_TERM, TRADE_COST, VOLATILITY_FLOOR, Parameters, crowd_interaction, simulate,
+    write_csv,
 )
 from dealer_gamma.pricing import european_call, leland_number, leland_volatility
 
@@ -143,13 +139,10 @@ class MarketTests(unittest.TestCase):
             self.assertEqual(len({record.optimist_share for record in paths}), 1)
         self.assertNotEqual([r.price for r in short], [r.price for r in long])
 
-    def test_cli_writes_the_columns_and_the_clearing_account(self):
+    def test_write_csv_writes_the_columns_and_the_clearing_account(self):
         with tempfile.TemporaryDirectory() as folder:
-            parameters = Path(folder) / "parameters.json"
-            parameters.write_text(json.dumps({"parameters": asdict(PARAMETERS)}))
             output = Path(folder) / "run.csv"
-            with contextlib.redirect_stdout(io.StringIO()):
-                main(["--parameters", str(parameters), "--seed", "4", "--output", str(output)])
+            write_csv(simulate(PARAMETERS, seed=4), output)
             with output.open(encoding="utf-8") as handle:
                 rows = list(csv.DictReader(handle))
         groups = ["fundamental", "chartist", "noise", "crowd", "dealer", "maker"]

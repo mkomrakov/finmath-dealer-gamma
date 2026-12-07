@@ -7,21 +7,15 @@ The Holm correction at 5% covers the three primary p-values, Shapiro-Wilk, Wilco
 diagnostics. Needs the ``analysis`` dependency group (SciPy)
 """
 
-import argparse
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
-import json
 import math
-import os
-from pathlib import Path
 import random
 from statistics import fmean, median
 
 from scipy import stats
 
-from . import PROJECT_ROOT
 from .facts import stylized_facts
-from .market_model import BURN_IN, PARAMETERS_PATH, load_parameters, simulate
+from .market_model import BURN_IN, simulate
 
 
 ALPHA = 0.05
@@ -42,7 +36,7 @@ def _run(job):
     return job[1:], {"volatility": facts["annualized_volatility"], "excess_kurtosis": facts["excess_kurtosis"]}
 
 
-def run_grid(parameters, workers):
+def run_grid(parameters, workers=None):
     jobs = {(seed, fraction, 1.0) for seed in PAIRED_SEEDS for fraction in LONG_FRACTIONS}
     jobs |= {(seed, fraction, units) for seed in PAIRED_SEEDS for fraction in (0.0, 1.0) for units in UNITS_PER_DEALER}
     jobs |= {(seed, 0.0, 1.0) for seed in SHORT_SEEDS} | {(seed, 1.0, 1.0) for seed in LONG_SEEDS}
@@ -145,49 +139,3 @@ def sensitivity(results):
         long = [results[(seed, 1.0, units)]["volatility"] for seed in PAIRED_SEEDS]
         rows[str(units)] = paired_effect(short, long)
     return {"statement": "The H1 effect at each option size per dealer, on the same 40 seed pairs.", "levels": rows}
-
-
-def run_hypotheses(parameters_path, workers=None):
-    parameters = load_parameters(parameters_path)
-    results = run_grid(parameters, workers or os.cpu_count())
-    primary = {"H1": h1(results), "H2": h2(results), "H3": h3(results)}
-    correction = holm({name: item["p_value"] for name, item in primary.items()})
-    for name, item in primary.items():
-        item.update(correction[name])
-    return {"parameters": asdict(parameters), "alpha": ALPHA, "burn_in_steps": BURN_IN, "hypotheses": primary,
-            "sensitivity": sensitivity(results),
-            "seeds": {"paired": [PAIRED_SEEDS[0], PAIRED_SEEDS[-1]], "short": [SHORT_SEEDS[0], SHORT_SEEDS[-1]],
-                      "long": [LONG_SEEDS[0], LONG_SEEDS[-1]]}}
-
-
-def _plain(value):
-    """Turn a NumPy scalar from SciPy into a plain Python number for JSON"""
-    if hasattr(value, "item"):
-        return value.item()
-    raise TypeError(f"Cannot write {type(value).__name__} as JSON.")
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--parameters", type=Path, default=PARAMETERS_PATH)
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data" / "local" / "model" / "hypotheses.json")
-    parser.add_argument("--workers", type=int)
-    args = parser.parse_args(argv)
-    try:
-        result = run_hypotheses(args.parameters, args.workers)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(result, indent=2, allow_nan=False, default=_plain) + "\n", encoding="utf-8")
-    except (OSError, ValueError, KeyError, ArithmeticError) as exc:
-        parser.exit(1, f"Hypothesis tests failed. {exc}\n")
-    for name, item in result["hypotheses"].items():
-        verdict = "reject H0" if item["rejected"] else "keep H0"
-        print(f"{name}: p = {item['p_value']:.4g}, Holm p = {item['holm_p_value']:.4g} -> {verdict}")
-    for units, row in result["sensitivity"]["levels"].items():
-        low, high = row["ci95"]
-        print(f"units {units}: short - long volatility {row['mean_difference']:+.4f} [{low:+.4f}, {high:+.4f}], "
-              f"p = {row['p_value']:.3g}")
-    print(f"Wrote {args.output}")
-
-
-if __name__ == "__main__":
-    main()

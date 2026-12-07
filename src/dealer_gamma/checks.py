@@ -5,22 +5,16 @@ Some checks are expected to fail and say so: a symmetric crowd has no leverage e
 Needs the ``analysis`` dependency group (SciPy) for the Beta law
 """
 
-import argparse
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
-import json
 import math
-import os
-from pathlib import Path
 from statistics import fmean, median, stdev
 
 from scipy.stats import beta
 
-from . import PROJECT_ROOT
 from . import reference_models as ref
 from .calibrate_model import read_history
 from .facts import kirman_alpha, stylized_facts
-from .market_model import BURN_IN, CLEARING_TOLERANCE, PARAMETERS_PATH, load_parameters, simulate
+from .market_model import BURN_IN, CLEARING_TOLERANCE, simulate
 
 
 CHECK_SEEDS = tuple(range(6000, 6040))
@@ -105,7 +99,7 @@ def _run(job):
     }
 
 
-def full_market_runs(parameters, seeds, workers):
+def full_market_runs(parameters, seeds, workers=None):
     jobs = [(parameters, seed, label) for seed in seeds for label in SCENARIOS]
     results = {}
     with ProcessPoolExecutor(max_workers=workers) as pool:
@@ -153,39 +147,3 @@ def market_checks(runs, history_path):
         "Every share bought is sold: takers, dealers, makers and the clearing account hold zero in total.",
         {"max_abs_total_position": imbalance}, imbalance < 1e-6)
     return checks
-
-
-def run_checks(parameters_path, history_path, *, seeds=CHECK_SEEDS, workers=None):
-    parameters = load_parameters(parameters_path)
-    runs = full_market_runs(parameters, seeds, workers or os.cpu_count())
-    checks = {**reference_checks(), **market_checks(runs, history_path)}
-    return {"parameters": asdict(parameters), "seeds": list(seeds), "burn_in_steps": BURN_IN, "checks": checks,
-            "unexpected": [name for name, item in checks.items()
-                           if item["expected_to_pass"] is not None and item["passed"] != item["expected_to_pass"]]}
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--parameters", type=Path, default=PARAMETERS_PATH)
-    parser.add_argument("--database", type=Path, default=PROJECT_ROOT / "data" / "local" / "calibration.sqlite3")
-    parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "data" / "local" / "model" / "checks.json")
-    parser.add_argument("--workers", type=int)
-    args = parser.parse_args(argv)
-    try:
-        result = run_checks(args.parameters, args.database, workers=args.workers)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    except (OSError, ValueError, KeyError, ArithmeticError) as exc:
-        parser.exit(1, f"Checks failed. {exc}\n")
-    for name, item in result["checks"].items():
-        status = "pass" if item["passed"] else "fail"
-        if item["expected_to_pass"] is None:
-            note = "  (estimate)"
-        else:
-            note = "" if item["passed"] == item["expected_to_pass"] else "  (unexpected)"
-        print(f"{status:4}  {name}{note}")
-    print(f"Wrote {args.output}")
-
-
-if __name__ == "__main__":
-    main()

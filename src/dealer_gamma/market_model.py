@@ -10,7 +10,6 @@ One session, all decisions simultaneous
 5. The crowd switches by Gillespie until the next session and the makers quote around S
 """
 
-import argparse
 from collections import deque
 import csv
 from dataclasses import dataclass, field, fields
@@ -239,25 +238,3 @@ def write_csv(history, path):
 def load_parameters(path=PARAMETERS_PATH):
     values = json.loads(Path(path).read_text(encoding="utf-8"))["parameters"]
     return Parameters(**values)
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--parameters", type=Path, default=PARAMETERS_PATH)
-    parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--long-fraction", type=float, default=0.5)
-    parser.add_argument("--units-per-dealer", type=float, default=1.0)
-    parser.add_argument("--no-dealers", action="store_true")
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args(argv)
-    try:
-        history = simulate(load_parameters(args.parameters), seed=args.seed, long_fraction=args.long_fraction,
-                           units_per_dealer=args.units_per_dealer, with_dealers=not args.no_dealers)
-        rows = write_csv(history, args.output)
-    except (OSError, ValueError, TypeError, KeyError, OverflowError, ArithmeticError) as exc:
-        parser.exit(1, f"Simulation failed. {exc}\n")
-    print(f"Wrote {rows} sessions to {args.output}")
-
-
-if __name__ == "__main__":
-    main()
