@@ -1,14 +1,4 @@
-"""Simulate a market of heterogeneous agents with Leland option dealers
-
-One session, all decisions simultaneous
-1. News moves the fundamental value V*. Expired dealer calls roll into new at-the-money calls at the previous close
-2. Every taker returns an order from the view of the previous close, every dealer a hedge curve
-3. ``exchange.solve_clearing`` finds the price S at which the curves, the other orders and the impact rule agree,
-   using the book of the previous close
-4. ``exchange.execute`` walks the book with the net order and gives the residual to the clearing account.
-   Every trade settles at S, every taker gets his whole order
-5. The crowd switches by Gillespie until the next session and the makers quote around S
-"""
+"""Simulate sessions with a standing order book and Leland option dealers."""
 
 from collections import deque
 import csv
@@ -16,13 +6,17 @@ from dataclasses import dataclass, field, fields
 import json
 import math
 from pathlib import Path
-import random
+
+import numpy as np
 
 from . import PROJECT_ROOT
-from .agents import Dealer, KirmanTrader, MarketMaker, View, build_market
-from .exchange import GRID_STEP, book_residual, execute, solve_clearing
+from .agents import (
+    CHARTIST_LOOKBACKS, HERDING, KIRMAN_COUNT, MARKET_MAKER_COUNT, SWITCHING, chartist_order, dealers,
+    fundamental_order, hedge_position, hedge_terms, maker_quotes, sentiment,
+)
+from .exchange import GRID_STEP, book_levels, solve_clearing, walk
 from .facts import kirman_alpha
-from .pricing import TRADING_DAYS, leland_volatility
+from .pricing import TRADING_DAYS, normal_pdf
 
 
 BURN_IN = 200
@@ -33,10 +27,13 @@ PARAMETERS_PATH = PROJECT_ROOT / "calibrated_parameters.json"
 IMPACT = 0.001
 TRADE_COST = 0.001
 INITIAL_SPOT = 100.0
+INITIAL_GAP = 0.1
+MAKER_UNLOAD = 0.5
 OPTION_TERM = 30
 VOLATILITY_WINDOW = 20
 VOLATILITY_FLOOR = 0.05
 CLEARING_TOLERANCE = 1e-9
+NORMAL_PEAK = normal_pdf(0.0)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -47,6 +44,7 @@ class Parameters:
     fundamental_drift_daily: float
     risk_free_rate_annual: float
     initial_volatility_annual: float
+    initial_gap: float = 0.0
 
     def __post_init__(self):
         if not all(math.isfinite(getattr(self, item.name)) for item in fields(self)):
@@ -73,144 +71,109 @@ class MarketStep:
     clearing_certified: bool | None
     clearing_residual: float | None
     shares: dict[str, float] = field(compare=True)
+    session_price: float
+    vwap: float | None
 
 
 MARKET_COLUMNS = tuple(item.name for item in fields(MarketStep) if item.name != "shares")
 
 
-def _optimist_share(crowd):
-    return math.fsum(1.0 for agent in crowd if agent.optimist) / len(crowd) if crowd else None
-
-
-def _initialise_crowd(crowd, seed):
-    """Draw the initial optimist share from the stationary law Beta(alpha, alpha) of the crowd"""
-    rng = random.Random(f"{seed}/kirman-init")
-    alpha = kirman_alpha(len(crowd), crowd[0].switching, crowd[0].herding)
-    share = 0.5 if math.isinf(alpha) else rng.betavariate(alpha, alpha)
-    ordered = list(crowd)
-    rng.shuffle(ordered)
-    optimists = round(share * len(ordered))
-    for index, agent in enumerate(ordered):
-        agent.optimist = index < optimists
-
-
-def crowd_interaction(crowd, rng, duration=1.0):
-    """Run the Kirman process for ``duration`` days with the Gillespie algorithm
-
-    With n optimists among N, a pessimist turns optimist at total rate (N - n)(eps + h n/N) and an optimist turns
-    pessimist at n(eps + h (N - n)/N), each event picks the trader who changes uniformly among those of his view
-    """
-    size = len(crowd)
-    switching, herding = crowd[0].switching, crowd[0].herding
-    optimists = [agent for agent in crowd if agent.optimist]
-    pessimists = [agent for agent in crowd if not agent.optimist]
-    elapsed = 0.0
-    while True:
-        n = len(optimists)
-        up = (size - n) * (switching + herding * n / size)
-        down = n * (switching + herding * (size - n) / size)
-        elapsed += rng.expovariate(up + down)
-        if elapsed > duration:
-            return
-        source, target = (pessimists, optimists) if rng.random() * (up + down) < up else (optimists, pessimists)
-        agent = source.pop(rng.randrange(len(source)))
-        agent.optimist = not agent.optimist
-        target.append(agent)
-        target.sort(key=lambda item: item.key)
-
-
-def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_dealers=True, steps=TOTAL_STEPS):
-    """Yield one market record per session, including the burn-in sessions
-
-    News, noise orders and crowd switching draw from streams seeded by ``seed`` and the agent keys only, so runs
-    with the same seed and different dealer books share those paths
-    """
+def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_dealers=True,
+             steps=TOTAL_STEPS, maker_unload=MAKER_UNLOAD):
+    """Yield one record per session. Paired runs share the news, noise and crowd paths."""
     if steps < 1:
         raise ValueError("Use a positive step count.")
-    leland_volatility(VOLATILITY_FLOOR, True, TRADE_COST, VOLATILITY_FLOOR)
-    groups = build_market(parameters, long_fraction=long_fraction, units_per_dealer=units_per_dealer,
-                          with_dealers=with_dealers, option_term=OPTION_TERM)
-    agents = [agent for group in groups.values() for agent in group]
-    for agent in agents:
-        agent.rng = random.Random(f"{seed}/{agent.key}")
-    makers = [agent for agent in agents if isinstance(agent, MarketMaker)]
-    dealer_agents = [agent for agent in agents if isinstance(agent, Dealer)]
-    takers = [agent for agent in agents if not isinstance(agent, (MarketMaker, Dealer))]
-    crowd = [agent for agent in agents if isinstance(agent, KirmanTrader)]
-    news = random.Random(f"{seed}/news")
-    meetings = random.Random(f"{seed}/crowd")
-    _initialise_crowd(crowd, seed)
+    if not 0 <= maker_unload <= 1:
+        raise ValueError("Use a maker unload fraction from 0 to 1.")
+    news, noise, crowd = (np.random.default_rng([seed, stream]) for stream in range(3))
+    alpha = kirman_alpha(KIRMAN_COUNT, SWITCHING, HERDING)
+    optimists = round(KIRMAN_COUNT * crowd.beta(alpha, alpha))
+    taker_shares = dict.fromkeys(("fundamental", "chartist", "noise", "crowd"), 0.0)
+    maker_inventory = np.zeros(MARKET_MAKER_COUNT)
+    clearing_shares = 0.0
 
     price = INITIAL_SPOT
-    log_value = math.log(INITIAL_SPOT)
+    start = math.log(price)
+    log_value = start + parameters.initial_gap
     volatility = parameters.initial_volatility_annual
     returns = deque(maxlen=VOLATILITY_WINDOW)
-    sentiment = _optimist_share(crowd)
-    clearing_shares = 0.0
-    quotes = [maker.quote(price) for maker in makers]
+    closes = deque([start], maxlen=max(CHARTIST_LOOKBACKS) + 1)
+
+    if with_dealers:
+        units, days_left = dealers(long_fraction, units_per_dealer, OPTION_TERM)
+        log_strikes = np.full(len(units), start)
+        dealer_shares = np.zeros(len(units))
+        short_units = np.maximum(-units, 0)
+        gross_units = float(np.abs(units).sum())
 
     for step in range(1, steps + 1):
-        log_value += parameters.fundamental_drift_daily + parameters.fundamental_news_std_daily * news.gauss(0, 1)
-        for dealer in dealer_agents:
-            dealer.roll(price, OPTION_TERM)
-        view = View(step=step, price=price, value=math.exp(log_value), log_returns=tuple(returns),
-                    volatility=volatility, sentiment=sentiment, rate=parameters.risk_free_rate_annual)
-        orders = [agent.order(view) for agent in takers]
+        log_value += parameters.fundamental_drift_daily + parameters.fundamental_news_std_daily * news.standard_normal()
+        value = math.exp(log_value)
+        crowd_target = parameters.crowd_position * (2 * optimists - KIRMAN_COUNT)
+        orders = (fundamental_order(value, price), chartist_order(closes),
+                  noise.normal(0.0, parameters.noise_flow_std), crowd_target - taker_shares["crowd"])
         fixed = math.fsum(orders)
-        curves = [dealer.hedge_curve(view, TRADE_COST, VOLATILITY_FLOOR) for dealer in dealer_agents]
-        start = math.log(price)
+        book = book_levels(maker_quotes(price, maker_inventory), start, IMPACT)
+        net, solution, residual, gamma = fixed, None, None, 0.0
 
-        solution = None
-        hedges = []
-        if curves:
+        if with_dealers:
+            expired = days_left == 0
+            log_strikes[expired] = start
+            days_left[expired] = OPTION_TERM
+            offset, inverse_scale = hedge_terms(log_strikes, days_left, units, volatility,
+                                                 parameters.risk_free_rate_annual, TRADE_COST, VOLATILITY_FLOOR)
+            fixed_less_shares = fixed - float(dealer_shares.sum())
+
             def excess(log_price):
-                net = fixed + math.fsum(curve.order(math.exp(log_price)) for curve in curves)
-                return log_price - start - IMPACT * book_residual(net, quotes)
+                target = hedge_position(log_price, units, offset, inverse_scale)
+                return log_price - book.log_price(fixed_less_shares + float(target.sum()))
 
-            # |delta| <= 1, so |Q| and |R| stay below this bound and the root lies within IMPACT times it
-            bound = IMPACT * (abs(fixed) + math.fsum(abs(c.units) + abs(c.shares) for c in curves)) + GRID_STEP
-            certified = IMPACT * math.fsum(curve.max_log_slope() for curve in curves) < 1
+            max_order = abs(fixed) + gross_units + float(np.abs(dealer_shares).sum())
+            bound = book.max_log_move + IMPACT * max_order + GRID_STEP
+            certified = book.max_slope * NORMAL_PEAK * float(short_units @ inverse_scale) < 1
             solution = solve_clearing(excess, start, bound, certified=certified)
-            hedges = [curve.order(math.exp(solution.log_price)) for curve in curves]
+            dealer_shares = hedge_position(solution.log_price, units, offset, inverse_scale)
+            net = fixed_less_shares + float(dealer_shares.sum())
 
-        net = fixed + math.fsum(hedges)
-        execution = execute(net, quotes, price, IMPACT)
-        residual = None
+        execution = walk(net, book)
+        session_price = math.exp(execution.log_price)
         if solution is not None:
-            residual = math.log(execution.price) - solution.log_price
+            residual = execution.log_price - solution.log_price
             if abs(residual) > CLEARING_TOLERANCE:
-                raise ArithmeticError(f"Session {step}: the executed price misses the clearing price by "
-                                      f"{residual:.3g} in logs.")
+                raise ArithmeticError(f"Session {step}: execution misses the clearing price by {residual:.3g} in logs.")
+            d1 = (execution.log_price + offset) * inverse_scale
+            gamma = NORMAL_PEAK * float((units * inverse_scale) @ np.exp(-0.5 * d1**2)) / session_price
+            days_left -= 1
 
-        for agent, order in zip(takers, orders):
-            agent.shares += order
-        for dealer, curve, hedge in zip(dealer_agents, curves, hedges):
-            dealer.shares += hedge
-            dealer.gamma = curve.gamma(execution.price)
-        for maker, fill in zip(makers, execution.maker_fills):
-            maker.shares += fill
-        clearing_shares -= execution.residual
+        for name, order in zip(taker_shares, orders):
+            taker_shares[name] += order
+        maker_inventory += execution.maker_fills
+        unwind = -maker_unload * maker_inventory
+        maker_inventory += unwind
+        unload_order = float(unwind.sum())
+        clearing_shares -= execution.residual + unload_order
 
-        log_return = math.log(execution.price / price)
-        price = execution.price
+        log_close = execution.log_price + IMPACT * unload_order
+        log_return = log_close - start
+        price, start = math.exp(log_close), log_close
+        closes.append(log_close)
         returns.append(log_return)
         if len(returns) == VOLATILITY_WINDOW:
             mean = math.fsum(returns) / VOLATILITY_WINDOW
             variance = math.fsum((r - mean)**2 for r in returns) / (VOLATILITY_WINDOW - 1)
             volatility = math.sqrt(TRADING_DAYS * variance)
-        for dealer in dealer_agents:
-            dealer.days_left -= 1
-        crowd_interaction(crowd, meetings)
-        sentiment = _optimist_share(crowd)
-        quotes = [maker.quote(price) for maker in makers]
 
+        optimists = sentiment(optimists, crowd)
+        shares = taker_shares.copy()
+        if with_dealers:
+            shares["dealer"] = float(dealer_shares.sum())
+        shares["maker"] = float(maker_inventory.sum())
         yield MarketStep(
-            step=step, price=price, log_return=log_return, volatility=volatility, optimist_share=sentiment,
-            fundamental_value=math.exp(log_value), net_order=net, book_volume=execution.book_volume,
-            clearing_volume=abs(execution.residual), clearing_shares=clearing_shares,
-            dealer_gamma=math.fsum(dealer.gamma for dealer in dealer_agents),
+            step=step, price=price, log_return=log_return, volatility=volatility, optimist_share=optimists / KIRMAN_COUNT,
+            fundamental_value=value, net_order=net, book_volume=execution.book_volume,
+            clearing_volume=abs(execution.residual), clearing_shares=clearing_shares, dealer_gamma=gamma,
             clearing_certified=None if solution is None else solution.certified, clearing_residual=residual,
-            shares={name: math.fsum(agent.shares for agent in group) for name, group in groups.items()},
+            shares=shares, session_price=session_price, vwap=execution.vwap,
         )
 
 

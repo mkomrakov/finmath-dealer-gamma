@@ -18,7 +18,7 @@ from typing import TypedDict
 
 from .db import calibration as queries
 from .facts import stylized_facts
-from .market_model import ANALYSIS_STEPS, BURN_IN, Parameters, simulate
+from .market_model import ANALYSIS_STEPS, BURN_IN, INITIAL_GAP, Parameters, simulate
 from .reference_models import VALUE_NOISE
 
 
@@ -90,6 +90,7 @@ def fit_sample(returns, rate):
         fundamental_drift_daily=mean(returns),
         risk_free_rate_annual=rate,
         initial_volatility_annual=target["annualized_volatility"],
+        initial_gap=INITIAL_GAP,
     )
     grids = [SEARCH_GRIDS[name] for name in names]
     trials: dict[tuple[float, ...], Trial] = {}

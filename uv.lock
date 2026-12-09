@@ -456,12 +456,13 @@ name = "finmath-dealer-gamma"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "pyrefly" },
+    { name = "numpy" },
+    { name = "scipy" },
 ]
 
 [package.dev-dependencies]
-analysis = [
-    { name = "scipy" },
+dev = [
+    { name = "pyrefly" },
 ]
 notebook = [
     { name = "jupyterlab" },
@@ -469,10 +470,13 @@ notebook = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "pyrefly", specifier = ">=0.60.0" }]
+requires-dist = [
+    { name = "numpy", specifier = ">=2.3" },
+    { name = "scipy", specifier = ">=1.16" },
+]
 
 [package.metadata.requires-dev]
-analysis = [{ name = "scipy", specifier = ">=1.16" }]
+dev = [{ name = "pyrefly", specifier = ">=0.60.0" }]
 notebook = [
     { name = "jupyterlab", specifier = ">=4.6.6" },
     { name = "matplotlib", specifier = ">=3.11.2" },

@@ -42,6 +42,7 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(len(coarse), 2)
         self.assertIn((fitted.noise_flow_std, fitted.crowd_position), trials)
         self.assertEqual(fitted.fundamental_news_std_daily, 0.0059)
+        self.assertEqual(fitted.initial_gap, 0.1)
         diagnostics = validation_diagnostics(SAMPLE, fitted)
         self.assertEqual(set(diagnostics), FACTS)
         self.assertIn("gaussian_95_percent_interval", diagnostics["kurtosis"])

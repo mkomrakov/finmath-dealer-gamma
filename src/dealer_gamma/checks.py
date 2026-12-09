@@ -9,7 +9,8 @@ from concurrent.futures import ProcessPoolExecutor
 import math
 from statistics import fmean, median, stdev
 
-from scipy.stats import beta
+import numpy as np
+from scipy.stats import beta, kurtosis
 
 from . import reference_models as ref
 from .calibrate_model import read_history
@@ -18,6 +19,10 @@ from .market_model import BURN_IN, CLEARING_TOLERANCE, simulate
 
 
 CHECK_SEEDS = tuple(range(6000, 6040))
+REQUIRED_MARKET_CHECKS = (
+    "stylized_facts", "aggregational_gaussianity", "clearing_fixed_point",
+    "positions_sum_to_zero", "dealer_feedback_in_the_market",
+)
 HERDINGS = (0.0, 0.1, 0.2, 0.4, 0.8, 1.6)
 # Published reference values: kurtosis, Corr(|r_t|, |r_t+5|) and the share of time at an extreme
 REFERENCE_HERDING = {0.0: (3.0, 0.00, 0.0), 0.1: (4.0, 0.12, 0.53), 0.2: (5.2, 0.21, 0.66), 0.4: (6.4, 0.28, 0.81),
@@ -83,6 +88,15 @@ def reference_checks():
     return checks
 
 
+def aggregation_kurtosis(returns):
+    """Compare unbiased Pearson kurtosis on the same complete 20-session blocks."""
+    daily = np.asarray(returns)
+    daily = daily[:len(daily) // 20 * 20]
+    monthly = daily.reshape(-1, 20).sum(axis=1)
+    return {"daily": float(kurtosis(daily, fisher=False, bias=False)),
+            "twenty_session": float(kurtosis(monthly, fisher=False, bias=False))}
+
+
 def _run(job):
     """Simulate one scenario and return what the checks need, runs in a worker process"""
     parameters, seed, label = job
@@ -91,8 +105,10 @@ def _run(job):
     residuals = [abs(record.clearing_residual) for record in history if record.clearing_residual is not None]
     certified = [record.clearing_certified for record in history if record.clearing_certified is not None]
     imbalance = max(abs(math.fsum([*record.shares.values(), record.clearing_shares])) for record in history)
+    returns = [record.log_return for record in analysis]
     return label, seed, {
-        "facts": stylized_facts([record.log_return for record in analysis]),
+        "facts": stylized_facts(returns),
+        "aggregation_kurtosis": aggregation_kurtosis(returns) if label == "baseline" else None,
         "max_clearing_residual": max(residuals) if residuals else None,
         "uncertified_share": 1 - fmean(certified) if certified else None,
         "max_position_imbalance": imbalance,
@@ -122,6 +138,23 @@ def market_checks(runs, history_path):
         facts["kurtosis"]["mean"] > 3 and abs(facts["return_lag1_correlation"]["mean"]) < 0.2
         and facts["abs_return_lag5_correlation"]["ci95"][0] > 0)
 
+    kurtoses = [baseline[seed]["aggregation_kurtosis"] for seed in seeds]
+    distance = mean_interval([abs(row["daily"] - 3) - abs(row["twenty_session"] - 3) for row in kurtoses])
+    validation, _, _, _ = read_history(history_path, "validation")
+    checks["aggregational_gaussianity"] = check(
+        "Kurtosis moves closer to 3 when returns are summed in nonoverlapping 20-session blocks.",
+        {"model": {horizon: mean_interval([row[horizon] for row in kurtoses])
+                   for horizon in ("daily", "twenty_session")},
+         "distance_to_gaussian_difference": distance,
+         "daily_minus_twenty_session": mean_interval([row["daily"] - row["twenty_session"] for row in kurtoses]),
+         "spy_2018_2022": aggregation_kurtosis(target), "spy_2023_2024": aggregation_kurtosis(validation)},
+        distance["ci95"][0] > 0)
+
+    leverage = facts["leverage_correlation"]
+    checks["leverage_effect"] = check(
+        "The upper 95% confidence limit for the mean correlation of a return with the next absolute return is negative.",
+        leverage, leverage["ci95"][1] < 0, expected=False)
+
     def volatility(label):
         return {seed: runs[label][seed]["facts"]["annualized_volatility"] for seed in seeds}
 
@@ -138,7 +171,7 @@ def market_checks(runs, history_path):
                  for seed in seeds]
     uncertified = [runs["short"][seed]["uncertified_share"] for seed in seeds]
     checks["clearing_fixed_point"] = check(
-        "After execution every session's price equals the clearing root to 1e-9 in logs; the share of all-short "
+        "The executed price before inventory unloading equals the clearing root to 1e-9 in logs. The share of all-short "
         "sessions without the uniqueness certificate is reported.",
         {"max_residual": max(residuals), "short_book_uncertified_share": mean_interval(uncertified)},
         max(residuals) < CLEARING_TOLERANCE)

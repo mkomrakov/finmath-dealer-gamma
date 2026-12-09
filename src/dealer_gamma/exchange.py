@@ -1,79 +1,103 @@
-"""Clear one session: the makers' book, the clearing account and the dealers' fixed point
+"""Build the standing book, clear the session price, and execute the net order."""
 
-Every taker sends one market order decided from the previous close, and every trade of the session settles at
-one price S
-1. Book: the net order Q walks the makers' quotes on the side it hits. A quote's price is its priority level,
-   not the price of the trade: the best level fills first, and equal levels fill in the order the quotes were
-   posted, that is, by maker index. Each maker fills at most the size he shows
-2. Clearing: the clearing account takes the residual R that the book cannot fill, and the price moves by
-   Kyle's linear impact in logs, S = P[t-1] exp(lambda R). When the book absorbs the whole order, R = 0 and
-   S = P[t-1]
-
-Dealers send hedge curves instead of numbers, so Q depends on S. ``solve_clearing`` finds the S at which
-log S = log P[t-1] + lambda R(Q(S)), using the book that stood at the previous close
-"""
-
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
+
+import numpy as np
 
 
 GRID_STEP = 1e-3
 
 
 @dataclass(frozen=True, slots=True)
-class Quote:
-    """A maker's two-sided quote, a side with zero size is withdrawn"""
+class BookSide:
+    prices: np.ndarray
+    sizes: np.ndarray
+    makers: np.ndarray
+    depth: np.ndarray
+    log_prices: np.ndarray
 
-    bid: float
-    bid_size: float
-    ask: float
-    ask_size: float
-
-
-def walk_book(net, quotes: Sequence[Quote]):
-    """Fill a net taker order against the quotes and return the signed fill of each maker
-
-    A buy (``net`` > 0) takes the asks from the lowest level up, a sell takes the bids from the highest level down,
-    and makers at the same level fill in quote order. A maker's fill has the maker's sign: he sells to a buy
-    """
-    side = 1.0 if net > 0 else -1.0
-    fills = [0.0] * len(quotes)
-    left = abs(net)
-    levels = sorted(range(len(quotes)), key=lambda i: side * (quotes[i].ask if side > 0 else quotes[i].bid))
-    for index in levels:
-        if left <= 0:
-            break
-        size = quotes[index].ask_size if side > 0 else quotes[index].bid_size
-        take = min(left, max(size, 0.0))
-        fills[index] = -side * take
-        left -= take
-    return fills
+    def log_price(self, volume):
+        return float(np.interp(volume, self.depth, self.log_prices))
 
 
-def book_residual(net, quotes: Sequence[Quote]):
-    """The part of a net order that the book cannot fill and that goes to clearing"""
-    ask_depth = math.fsum(max(quote.ask_size, 0.0) for quote in quotes)
-    bid_depth = math.fsum(max(quote.bid_size, 0.0) for quote in quotes)
-    return net - min(max(net, -bid_depth), ask_depth)
+@dataclass(frozen=True, slots=True)
+class Book:
+    bids: BookSide
+    asks: BookSide
+    maker_count: int
+    impact: float
+    max_slope: float
+    max_log_move: float
+
+    def log_price(self, order):
+        """Interpolate the marginal log price and apply impact beyond the last quote."""
+        side = self.asks if order >= 0 else self.bids
+        volume = abs(order)
+        depth = side.depth[-1]
+        if volume >= depth:
+            return float(side.log_prices[-1] + self.impact * math.copysign(volume - depth, order))
+        return side.log_price(volume)
+
+
+def _book_side(prices, sizes, descending, start):
+    levels_per_maker = prices.shape[1]
+    prices, sizes = prices.ravel(), sizes.ravel()
+    valid = np.flatnonzero((prices > 0) & (sizes > 0))
+    ranked = -prices[valid] if descending else prices[valid]
+    order = valid[np.argsort(ranked, kind="stable")]
+    prices, sizes = prices[order], sizes[order]
+    depth, log_prices = np.array([0.0]), np.array([start])
+    if len(prices):
+        first = np.r_[0, np.flatnonzero(prices[1:] != prices[:-1]) + 1]
+        depth = np.r_[depth, np.cumsum(np.add.reduceat(sizes, first))]
+        log_prices = np.r_[log_prices, np.log(prices[first])]
+    return BookSide(prices, sizes, order // levels_per_maker, depth, log_prices)
+
+
+def book_levels(quotes, start, impact):
+    """Keep price and maker priority and merge equal prices into one interpolation node."""
+    bids = _book_side(*quotes[0], True, start)
+    asks = _book_side(*quotes[1], False, start)
+    max_slope = max(impact, *(float(np.max(np.abs(np.diff(side.log_prices)) / np.diff(side.depth), initial=0))
+                              for side in (bids, asks)))
+    max_log_move = max(abs(float(bids.log_prices[-1]) - start), abs(float(asks.log_prices[-1]) - start))
+    return Book(bids, asks, quotes[0][0].shape[0], impact, max_slope, max_log_move)
 
 
 @dataclass(frozen=True, slots=True)
 class Execution:
-    """``maker_fills`` per maker, ``residual`` R, the clearing account's position changes by -R"""
-
-    maker_fills: tuple[float, ...]
+    maker_fills: np.ndarray
     book_volume: float
     residual: float
-    price: float
+    log_price: float
+    vwap: float | None
 
 
-def execute(net, quotes: Sequence[Quote], previous_price, impact):
-    """Walk the book with the net order, give the residual to clearing and move the price by exp(impact R)"""
-    fills = walk_book(net, quotes)
-    residual = net + math.fsum(fills)
-    return Execution(tuple(fills), math.fsum(abs(fill) for fill in fills), residual,
-                     previous_price * math.exp(impact * residual))
+def walk(order, book):
+    """Fill quotes in order and price the executed depth and residual separately."""
+    side = book.asks if order >= 0 else book.bids
+    sign = -1 if order >= 0 else 1
+    left = abs(order)
+    if left >= side.depth[-1]:
+        fills = sign * np.bincount(side.makers, weights=side.sizes, minlength=book.maker_count)
+        notional = float(side.prices @ side.sizes)
+    else:
+        fills = np.zeros(book.maker_count)
+        notional = 0.0
+        for maker, size, price in zip(side.makers, side.sizes, side.prices):
+            take = min(left, float(size))
+            fills[maker] += sign * take
+            notional += price * take
+            left -= take
+            if left <= 0:
+                break
+    signed_fill = math.fsum(fills)
+    volume = abs(signed_fill)
+    residual = order + signed_fill
+    log_price = side.log_price(volume) + book.impact * residual
+    return Execution(fills, volume, residual, log_price, float(notional / volume) if volume else None)
 
 
 @dataclass(frozen=True, slots=True)

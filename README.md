@@ -1,13 +1,13 @@
 # When Hedging Becomes the Problem: Dealer Gamma and Market Stability
 
-This project studies how option dealers' delta hedges affect volatility as dealer gamma changes. The market has six agent types: a Kirman crowd, fundamentalists, chartists, noise traders, Leland option dealers and market makers. The repository includes market data for calibration. [Model description](MODEL.md)
+This project studies how dealer gamma affects volatility through delta hedging. The simulated market has a Kirman crowd, fundamentalists, chartists, noise traders, option dealers and market makers. We fit the model to SPY returns. [Model description](MODEL.md)
 
 ## Layout
 
 | Path | Contents |
 | --- | --- |
-| `src/dealer_gamma/` | The building blocks: data import (`build_database`), agents, pricing, clearing (`exchange`), the simulator (`market_model`), the reference models, the grid search and validation (`calibrate_model`), the checks and the hypothesis tests. |
-| `research.ipynb` | The study. It runs every step in order with the blocks above and saves each report. |
+| `src/dealer_gamma/` | Data import, agent rules, option pricing, order execution, simulation, fitting and statistical tests. |
+| `research.ipynb` | Runs the study in order and saves its reports. |
 | `calibrated_parameters.json` | The reference fit. The notebook refits and checks that it gets this file again. |
 | `data/` | DGS3MO yields and the summary snapshot `calibration.sqlite3`. Daily SPY prices and every generated file go to `data/local/`, which git ignores. |
 | `MODEL.md` | The model, the fixed hypotheses and the results. |
@@ -18,8 +18,8 @@ This project studies how option dealers' delta hedges affect volatility as deale
 Install [uv](https://docs.astral.sh/uv/) and run the commands from the repository root. uv installs Python 3.14 if needed.
 
 ```sh
-uv sync --locked --group notebook --group analysis
-uv run --locked --group notebook --group analysis jupyter lab research.ipynb
+uv sync --locked --group notebook
+uv run --locked --group notebook jupyter lab research.ipynb
 ```
 
 Run all cells. The notebook downloads the archived SPY CSV to `data/local/spy.csv` and checks its SHA-256. It builds `data/local/calibration.sqlite3` and fits the model. Then it runs the baseline simulation, the validation, the checks and the hypothesis tests, and saves each result to `data/local/model/`:
@@ -28,11 +28,12 @@ Run all cells. The notebook downloads the archived SPY CSV to `data/local/spy.cs
 | --- | --- |
 | `fit.json` | Method-of-moments fit on 2018-2022. It must equal `calibrated_parameters.json`. |
 | `baseline.csv` | One run with seed 4200 and half of the dealers long. |
+| `pilot.json` | Paired starting-gap runs and results for three inventory unload fractions. |
 | `validation.json` | Out-of-sample comparison with 2023-2024. |
 | `checks.json` | The two reference experiments and the market checks. |
 | `hypotheses.json` | H1-H3 and the sensitivity grid. |
 
-The checks and the hypothesis tests run their simulations in parallel on all CPU cores. They use SciPy from the `analysis` group. The `notebook` group adds JupyterLab and Matplotlib. The simulator and the calibration use only the standard library.
+The simulator uses NumPy and SciPy. The checks and hypothesis tests run simulations in parallel. The `notebook` group adds JupyterLab and Matplotlib.
 
 If a deliberate model change moves the fit, the notebook stops and names the keys that differ. Copy `data/local/model/fit.json` over `calibrated_parameters.json` and run it again.
 
@@ -79,7 +80,9 @@ history = simulate(load_parameters(), seed=4200, long_fraction=0.0, units_per_de
 write_csv(history, "data/local/model/short.csv")
 ```
 
-Each CSV row records the session price, its log return and the 20-session volatility, the optimist share of the crowd and the fundamental value. It gives the net taker order, the volume filled by the makers' book and by the clearing account, and the clearing account's position `clearing_shares`. The remaining fields give dealer gamma, whether the clearing root was certified unique, the clearing residual, and `<group>_shares` for each agent group. The positions of the groups and the clearing account sum to zero. Empty cells mark undefined values, such as the clearing certificate of a market without dealers. Select `in_analysis = 1` to skip burn-in.
+Dealers hedge at `session_price`. Each market maker then unloads half its inventory into external liquidity. The resulting `price` is the close and supplies the returns for the study. Pass `maker_unload` to test another fraction. The fitted run starts with a log gap of 0.1 between the fundamental value and the stock price.
+
+The CSV reports the net taker order and how much the book and clearing account fill before unloading. It gives `vwap` for the book fills, 20-session volatility, crowd sentiment, the fundamental value, dealer gamma and clearing diagnostics. The positions in `<group>_shares` and `clearing_shares` sum to zero. Empty cells mark undefined values, such as VWAP when the book fills no shares. Select `in_analysis = 1` to skip burn-in.
 
 ## Change the database queries
 
