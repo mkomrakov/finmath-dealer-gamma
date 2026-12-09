@@ -182,6 +182,63 @@ class MarketTests(unittest.TestCase):
             self.assertEqual(len({record.shares["noise"] for record in paths}), 1)
         self.assertNotEqual([r.price for r in short], [r.price for r in long])
 
+    def test_default_switches_give_the_plain_run(self):
+        switched_on = run(crowd=True, fundamentalists=True, chartists=True, herding=market_model.HERDING)
+        self.assertEqual(switched_on, run())
+
+
+class AblationTests(unittest.TestCase):
+    SWITCHES = {"fundamental": "fundamentalists", "chartist": "chartists", "crowd": "crowd"}
+
+    @staticmethod
+    def orders(**switches):
+        """Orders on one shared market state, with more than 20 sessions of rising closes"""
+        return market_model.taker_orders(103.0, 100.0, [0.001 * i for i in range(21)], 1.5, -2.0, **switches)
+
+    def test_each_group_contributes_before_clearing(self):
+        orders = self.orders()
+        for name in market_model.TAKER_GROUPS:
+            self.assertNotEqual(orders[name], 0.0, name)
+
+    def test_a_switched_off_group_sends_nothing_and_the_rest_is_unchanged(self):
+        orders = self.orders()
+        for group, switch in self.SWITCHES.items():
+            with self.subTest(group=group):
+                ablated = self.orders(**{switch: False})
+                self.assertEqual(ablated[group], 0.0)
+                self.assertEqual({k: v for k, v in ablated.items() if k != group},
+                                 {k: v for k, v in orders.items() if k != group})
+
+    def test_a_switched_off_group_holds_nothing_in_the_market(self):
+        baseline = run(steps=80)
+        for group, switch in self.SWITCHES.items():
+            with self.subTest(group=group):
+                history = run(steps=80, **{switch: False})
+                self.assertTrue(all(record.shares[group] == 0.0 for record in history))
+                self.assertTrue(any(record.shares[group] != 0.0 for record in baseline))
+                for record, base in zip(history, baseline):
+                    self.assertEqual(record.fundamental_value, base.fundamental_value)
+                    self.assertEqual(record.shares["noise"], base.shares["noise"])
+                    self.assertAlmostEqual(math.fsum([*record.shares.values(), record.clearing_shares]), 0.0,
+                                           places=9)
+
+    def test_no_herding_keeps_news_and_noise_and_the_crowd_orders(self):
+        baseline, independent = run(steps=80), run(steps=80, herding=0.0)
+        for record, base in zip(independent, baseline):
+            self.assertEqual(record.fundamental_value, base.fundamental_value)
+            self.assertEqual(record.shares["noise"], base.shares["noise"])
+            self.assertTrue(0 <= record.optimist_share <= 1)
+        self.assertTrue(any(record.shares["crowd"] != 0.0 for record in independent))
+
+    def test_prediction_outcomes(self):
+        from dealer_gamma.checks import prediction_outcome
+        self.assertEqual(prediction_outcome((-0.3, -0.1), -1), "confirmed")
+        self.assertEqual(prediction_outcome((0.1, 0.3), 1), "confirmed")
+        self.assertEqual(prediction_outcome((-0.1, 0.2), -1), "undetermined")
+        self.assertEqual(prediction_outcome((0.1, 0.3), -1), "contradicted")
+
+
+class OutputTests(unittest.TestCase):
     def test_write_csv_writes_the_columns_and_the_clearing_account(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "run.csv"

@@ -76,19 +76,43 @@ class MarketStep:
 
 
 MARKET_COLUMNS = tuple(item.name for item in fields(MarketStep) if item.name != "shares")
+TAKER_GROUPS = ("fundamental", "chartist", "noise", "crowd")
+
+
+def taker_orders(value, price, log_closes, noise_order, crowd_order, *, crowd=True, fundamentalists=True,
+                 chartists=True):
+    """Return each taker group's order before clearing. A group that is switched off sends zero."""
+    return {
+        "fundamental": fundamental_order(value, price) if fundamentalists else 0.0,
+        "chartist": chartist_order(log_closes) if chartists else 0.0,
+        "noise": noise_order,
+        "crowd": crowd_order if crowd else 0.0,
+    }
 
 
 def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_dealers=True,
-             steps=TOTAL_STEPS, maker_unload=MAKER_UNLOAD):
-    """Yield one record per session. Paired runs share the news, noise and crowd paths."""
+             steps=TOTAL_STEPS, maker_unload=MAKER_UNLOAD, crowd=True, fundamentalists=True, chartists=True,
+             herding=HERDING):
+    """Yield one record per session. Paired runs share the news, noise and crowd paths.
+
+    ``crowd``, ``fundamentalists`` and ``chartists`` switch a taker group off: it sends no orders, while the random
+    streams advance as before. ``herding=0`` removes copying but keeps the crowd's orders. Its count then starts from
+    Binomial(N, 1/2), the stationary law of independent switching, so its sentiment path differs from the baseline.
+    """
     if steps < 1:
         raise ValueError("Use a positive step count.")
     if not 0 <= maker_unload <= 1:
         raise ValueError("Use a maker unload fraction from 0 to 1.")
-    news, noise, crowd = (np.random.default_rng([seed, stream]) for stream in range(3))
-    alpha = kirman_alpha(KIRMAN_COUNT, SWITCHING, HERDING)
-    optimists = round(KIRMAN_COUNT * crowd.beta(alpha, alpha))
-    taker_shares = dict.fromkeys(("fundamental", "chartist", "noise", "crowd"), 0.0)
+    if herding < 0:
+        raise ValueError("Use a nonnegative herding rate.")
+    news, noise, crowd_stream = (np.random.default_rng([seed, stream]) for stream in range(3))
+    alpha = kirman_alpha(KIRMAN_COUNT, SWITCHING, herding)
+    if math.isinf(alpha):
+        optimists = int(crowd_stream.binomial(KIRMAN_COUNT, 0.5))
+    else:
+        optimists = round(KIRMAN_COUNT * crowd_stream.beta(alpha, alpha))
+    taker_shares = dict.fromkeys(TAKER_GROUPS, 0.0)
+    switches = dict(crowd=crowd, fundamentalists=fundamentalists, chartists=chartists)
     maker_inventory = np.zeros(MARKET_MAKER_COUNT)
     clearing_shares = 0.0
 
@@ -110,9 +134,9 @@ def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_
         log_value += parameters.fundamental_drift_daily + parameters.fundamental_news_std_daily * news.standard_normal()
         value = math.exp(log_value)
         crowd_target = parameters.crowd_position * (2 * optimists - KIRMAN_COUNT)
-        orders = (fundamental_order(value, price), chartist_order(closes),
-                  noise.normal(0.0, parameters.noise_flow_std), crowd_target - taker_shares["crowd"])
-        fixed = math.fsum(orders)
+        orders = taker_orders(value, price, closes, noise.normal(0.0, parameters.noise_flow_std),
+                              crowd_target - taker_shares["crowd"], **switches)
+        fixed = math.fsum(orders.values())
         book = book_levels(maker_quotes(price, maker_inventory), start, IMPACT)
         net, solution, residual, gamma = fixed, None, None, 0.0
 
@@ -145,7 +169,7 @@ def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_
             gamma = NORMAL_PEAK * float((units * inverse_scale) @ np.exp(-0.5 * d1**2)) / session_price
             days_left -= 1
 
-        for name, order in zip(taker_shares, orders):
+        for name, order in orders.items():
             taker_shares[name] += order
         maker_inventory += execution.maker_fills
         unwind = -maker_unload * maker_inventory
@@ -163,7 +187,7 @@ def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_
             variance = math.fsum((r - mean)**2 for r in returns) / (VOLATILITY_WINDOW - 1)
             volatility = math.sqrt(TRADING_DAYS * variance)
 
-        optimists = sentiment(optimists, crowd)
+        optimists = sentiment(optimists, crowd_stream, herding=herding)
         shares = taker_shares.copy()
         if with_dealers:
             shares["dealer"] = float(dealer_shares.sum())

@@ -52,6 +52,10 @@ The initial crowd count is a rounded draw from $N X$, where $X \sim \mathrm{Beta
 
 The solver searches outward from the previous close in the direction of the initial price pressure. It takes the first sign change on a log-price grid with step $10^{-3}$, then bisects to $10^{-12}$. Two roots within one grid step can be missed. The search bound is the largest quote move in logs plus $\lambda (|Q_{\rm fixed}|+\sum_j (|n_j|+|\mathrm{shares}_j|))$ and one grid step. The uniqueness certificate uses the largest slope $L$ of $m$, including the first segment and $\lambda$. The excess is strictly increasing if $L\sum_{\rm short}|n_j|\varphi(0)/(\sigma_j\sqrt{\tau_j})<1$.
 
+### Price rule
+
+The price comes from a standing order book with linear impact beyond its depth, solved as a fixed point. The makers' quotes give a spread and finite depth, so the model can track maker inventory and the book's VWAP. Flow beyond the last quote moves the log price at rate $\lambda$. Dealer hedge orders depend on the session price itself, so the price must solve $\log S=m(Q(S))$. A plain impact rule $\Delta\log p=\lambda Q$ would need the same fixed point once dealers hedge, and it has no spread or depth. A Walrasian clearing price would also lose the book. With an empty book, the rule reduces to $\log S=\log p_{t-1}+\lambda Q(S)$.
+
 ### Maker quotes
 
 Each maker puts levels at $\mathrm{center}\pm(s/2+i\,\mathrm{tick})$ for $i=0,1,2,3$. The center is $p_{t-1}-\mathrm{clip}(\theta I,-0.9s/2,0.9s/2)$. Each side offers 0.1 shares in the proportions $500:800:1200:3000$. The limit cuts total displayed bids to at most $0.6-I$ and asks to at most $0.6+I$. Available size goes to the best levels first.
@@ -127,6 +131,14 @@ Section 8 of `research.ipynb` reports both, with the published reference numbers
 
 The fit uses daily SPY returns from 2018-2022 with the baseline (half the dealers long). For each grid candidate, it averages annualized volatility and the lag-1 correlation of absolute returns over seeds 1100-1105. It minimizes the squared relative volatility error plus the squared correlation error. The grids are $\sigma_{\text{flow}} \in \lbrace 1, 2, 3, 4, 6, 8, 11, 15 \rbrace$ and $T_c \in \lbrace 0.5, 1, 1.5, 2, 2.5, 3, 4, 5 \rbrace$; the search then tests midpoints next to the best coarse candidate. `calibrated_parameters.json` records the estimates, the grids, whether the best value lies on a grid edge, the seeds and the input checksums.
 
+The statistics differ in how much the fit and earlier choices shaped them:
+
+- Volatility and $\rho_1(\lvert r\rvert)$ are the fit targets.
+- $\rho_5(\lvert r\rvert)$ and $\rho_{20}(\lvert r\rvert)$ test whether clustering holds at other lags. They are not independent of the $\rho_1(\lvert r\rvert)$ target.
+- $\rho_1(r)$ partly reflects tuning, because $\sum a$ was chosen after $\rho_1(r)$ failed its check in the first run.
+- Both knobs raise volatility. Within the tested grid the two targets still separate them: the noise scale raises volatility and lowers $\rho_1(\lvert r\rvert)$, while the crowd position raises both. In units of the SPY targets the local gradients at the fit are 27 degrees apart, with condition number 4.3. The separation holds on this grid, but it is not sharp. Section 5 of `research.ipynb` plots both statistics over the grid.
+- Kurtosis, the leverage correlation and aggregational Gaussianity were not fit targets. The unload fraction $u=0.5$ and the gap $g=0.1$ were fixed in the written plan before the pilot runs. That plan kept $u$ at 0.5 whatever the unload runs showed. The pilot reported kurtosis and its drop over 20 sessions, and neither value changed afterwards. In that sense these three statistics are outside the tuning.
+
 Validation runs 40 separate seeds, 2100-2139, and keeps the first 502 returns after burn-in to match the 2023-2024 sample. A statistic matches when its historical value lies inside the central 95% of the simulated values. The Gaussian benchmark uses 40 samples of the same length, mean and variance. Kurtosis above 3 is descriptive only.
 
 ## Results
@@ -176,9 +188,47 @@ The market checks use seeds 6000-6039. All five required checks passed.
 | Dealers against no dealers, median volatility ratio | All short 1.22, all long 0.83 |
 | Clearing fixed point after execution | Largest log residual $2.06\cdot10^{-11}$. The solver certifies uniqueness in 78.2% of all-short sessions |
 | Positions of all groups and the clearing account | Largest absolute total $3.15\cdot10^{-12}$ shares |
-| Leverage in the full model | -0.017 [-0.033, -0.001]. The diagnostic passed, against its expected failure |
+| Leverage in the full model | -0.017 [-0.033, -0.001]. The diagnostic passed against its expected failure, but the effect is much weaker than in SPY (see below) |
+| Ablation, one component off at a time (diagnostic) | All five predictions confirmed (see below) |
 
 For aggregational Gaussianity we compare unbiased Pearson kurtosis for daily returns and returns summed over 60 nonoverlapping 20-session blocks per simulation. The mean paired difference $|K_1-3|-|K_{20}-3|$ must have a positive lower 95% confidence limit. The mean raw drop $K_1-K_{20}$ is 8.41 [7.19, 9.64]. For SPY we use the same complete blocks at both horizons. Its kurtosis goes from 14.32 to 10.15 in 2018-2022 and from 3.79 to 3.55 in 2023-2024. [Cont (2001)](https://doi.org/10.1080/713665670)
+
+### Leverage effect
+
+| Run | Sample | Averaging over seeds | Model | SPY |
+| --- | --- | --- | ---: | ---: |
+| Fit | Baseline, seeds 1100-1105, 1,200 sessions | Mean of 6 seeds | +0.028 | -0.122 (2018-2022) |
+| Market checks | Baseline, seeds 6000-6039, 1,200 sessions | Mean of 40 seeds, 95% interval | -0.017 [-0.033, -0.001] | -0.122 (2018-2022) |
+| Validation | Baseline, seeds 2100-2139, 502 returns | Median of 40 seeds | +0.007 | -0.116 (2023-2024) |
+
+The model reproduces the leverage effect only weakly. Only the 40 check seeds give an interval below zero, and their mean is about one seventh of SPY's value. The sign changes across samples. No rule is built to react more to falls than to rises. Margin calls, stop-losses or limits on short selling are possible missing ingredients.
+
+The model is not exactly symmetric under a sign flip of returns. Fundamentalists trade a dollar gap $V^*-p$ while returns are in logs. Call deltas and Leland volatilities differ between long and short dealers. The maker ladder is symmetric in dollars, so its levels sit at slightly different log distances above and below the center. Impact, inventory unloading, noise and the crowd's switching are symmetric. These small asymmetries do not act only on the way down.
+
+### Which component changes which fact
+
+Each scenario switches off one component on seeds 6000-6039, with the fitted parameters and no refit. The news and noise paths match the baseline. Without copying ($h=0$) the crowd keeps its orders, starts from $\mathrm{Binomial}(N,1/2)$ and follows a different sentiment path. The table gives the baseline mean over the 40 seeds and the mean paired difference, scenario minus baseline, with its 95% interval. The anchor is the mean $\lvert\log p-\log V^*\rvert$ after burn-in.
+
+| Scenario | Kurtosis | $\rho_1(r)$ | $\rho_5(\lvert r\rvert)$ | Leverage | Volatility | Anchor |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline, mean | 12.52 | -0.072 | 0.330 | -0.017 | 0.231 | 0.013 |
+| No crowd | -8.83 [-10.02, -7.64] | +0.250 [0.229, 0.270] | -0.333 [-0.367, -0.299] | +0.029 [0.012, 0.046] | -0.133 [-0.154, -0.112] | -0.005 [-0.006, -0.004] |
+| No copying, $h=0$ | -8.82 [-10.02, -7.62] | +0.237 [0.216, 0.258] | -0.331 [-0.365, -0.297] | +0.026 [0.009, 0.043] | -0.131 [-0.152, -0.110] | -0.005 [-0.006, -0.004] |
+| No fundamentalists | +1.32 [0.13, 2.51] | +0.160 [0.145, 0.176] | +0.008 [-0.006, 0.021] | -0.021 [-0.042, -0.000] | -0.022 [-0.024, -0.021] | +0.439 [0.357, 0.521] |
+| No chartists | +0.12 [0.09, 0.16] | -0.019 [-0.021, -0.016] | +0.003 [0.002, 0.004] | -0.001 [-0.002, -0.000] | +0.000 [0.000, 0.000] | -0.000 [-0.000, -0.000] |
+| No dealers | -0.16 [-0.18, -0.13] | -0.001 [-0.001, -0.000] | -0.003 [-0.004, -0.003] | -0.000 [-0.001, 0.000] | +0.001 [0.001, 0.002] | +0.000 [0.000, 0.000] |
+
+We fixed five predictions before the run. A prediction is confirmed if its whole interval has the expected sign, undetermined if the interval covers zero, and contradicted otherwise.
+
+| Scenario | Statistic | Expected sign | Result |
+| --- | --- | :---: | --- |
+| No crowd | Kurtosis | - | Confirmed |
+| No crowd | $\rho_5(\lvert r\rvert)$ | - | Confirmed |
+| No copying | Kurtosis | - | Confirmed |
+| No copying | $\rho_5(\lvert r\rvert)$ | - | Confirmed |
+| No fundamentalists | Anchor | + | Confirmed |
+
+Copying produces the heavy tails and the clustering. Without it, kurtosis is about 3.7 and $\rho_5(\lvert r\rvert)$ is about zero. The optimist count then barely moves, at about one spontaneous switch every 20 sessions, so the crowd sends almost no orders and the two crowd scenarios nearly coincide. Fundamentalists anchor the price to value. They also produce the negative lag-1 return correlation, which becomes +0.088 without them. Chartists and a dealer book that is half long change little. The ablation shows how leverage changes when each component is switched off. Those changes depend on the baseline configuration and on how the components interact. The ablation was added as a diagnostic after the hypothesis runs.
 
 ### Hypotheses
 
@@ -199,4 +249,4 @@ The Shapiro-Wilk test on the H1 differences gives $p=0.121$. The one-sided Wilco
 
 ### Summary
 
-On the paired seeds, volatility falls as the share of long dealers rises. The spread between all-short and all-long books grows with the number of calls per dealer. The H3 test gives no support for higher kurtosis in short books. The market runs produce the four required stylized facts and a small negative leverage estimate. The model overstates clustering and kurtosis in the 2023-2024 holdout.
+On the paired seeds, volatility falls as the share of long dealers rises. The spread between all-short and all-long books grows with the number of calls per dealer. The H3 test gives no support for higher kurtosis in short books. The market runs produce heavy tails, unpredictable returns, volatility clustering and aggregational Gaussianity. Switching off copying removes the tails and the clustering, and switching off the fundamentalists removes the anchor to value. The leverage effect is much weaker than in SPY and changes sign across samples. The model overstates clustering and kurtosis in the 2023-2024 holdout.

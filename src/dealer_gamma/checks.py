@@ -2,7 +2,7 @@
 
 Each check states the prediction, measures it over independent runs, and records whether it held
 Some checks are expected to fail and say so: a symmetric crowd has no leverage effect
-Needs the ``analysis`` dependency group (SciPy) for the Beta law
+The ablation switches one component off at a time and reports how each fact changes
 """
 
 from concurrent.futures import ProcessPoolExecutor
@@ -30,7 +30,18 @@ REFERENCE_HERDING = {0.0: (3.0, 0.00, 0.0), 0.1: (4.0, 0.12, 0.53), 0.2: (5.2, 0
 # Published reference values: median volatility with the dealer over without, by book size g
 REFERENCE_RATIOS = {0.1: 1.27, 0.2: 1.59, 0.3: 2.13, 0.4: 3.60, -0.2: 0.66, -0.4: 0.48, -0.8: 0.31}
 SCENARIOS = {"baseline": dict(long_fraction=0.5), "short": dict(long_fraction=0.0),
-             "long": dict(long_fraction=1.0), "no_dealers": dict(with_dealers=False)}
+             "long": dict(long_fraction=1.0), "no_dealers": dict(with_dealers=False),
+             "no_crowd": dict(crowd=False), "no_herding": dict(herding=0.0),
+             "no_fundamentalists": dict(fundamentalists=False), "no_chartists": dict(chartists=False)}
+ABLATIONS = ("no_crowd", "no_herding", "no_fundamentalists", "no_chartists", "no_dealers")
+ABLATION_METRICS = ("kurtosis", "return_lag1_correlation", "abs_return_lag5_correlation", "leverage_correlation",
+                    "annualized_volatility", "anchor")
+# Fixed before the ablation runs: (scenario, metric, expected sign of scenario minus baseline)
+ABLATION_PREDICTIONS = (
+    ("no_crowd", "kurtosis", -1), ("no_crowd", "abs_return_lag5_correlation", -1),
+    ("no_herding", "kurtosis", -1), ("no_herding", "abs_return_lag5_correlation", -1),
+    ("no_fundamentalists", "anchor", 1),
+)
 
 
 def mean_interval(values):
@@ -106,8 +117,9 @@ def _run(job):
     certified = [record.clearing_certified for record in history if record.clearing_certified is not None]
     imbalance = max(abs(math.fsum([*record.shares.values(), record.clearing_shares])) for record in history)
     returns = [record.log_return for record in analysis]
+    anchor = fmean(abs(math.log(record.price / record.fundamental_value)) for record in analysis)
     return label, seed, {
-        "facts": stylized_facts(returns),
+        "facts": {**stylized_facts(returns), "anchor": anchor},
         "aggregation_kurtosis": aggregation_kurtosis(returns) if label == "baseline" else None,
         "max_clearing_residual": max(residuals) if residuals else None,
         "uncertified_share": 1 - fmean(certified) if certified else None,
@@ -124,12 +136,46 @@ def full_market_runs(parameters, seeds, workers=None):
     return results
 
 
+def prediction_outcome(interval, sign):
+    """Confirmed if the whole interval has the expected sign, contradicted if it has the other, else undetermined"""
+    low, high = interval
+    if (low > 0 and sign > 0) or (high < 0 and sign < 0):
+        return "confirmed"
+    if (low > 0 > sign) or (high < 0 < sign):
+        return "contradicted"
+    return "undetermined"
+
+
+def ablation_check(runs, seeds):
+    """Paired differences, scenario minus baseline, on the same seeds and fitted parameters"""
+    baseline = runs["baseline"]
+    differences = {
+        label: {metric: mean_interval([runs[label][seed]["facts"][metric] - baseline[seed]["facts"][metric]
+                                       for seed in seeds])
+                for metric in ABLATION_METRICS}
+        for label in ABLATIONS}
+    levels = {label: {metric: mean_interval([runs[label][seed]["facts"][metric] for seed in seeds])
+                      for metric in ABLATION_METRICS}
+              for label in ("baseline", *ABLATIONS)}
+    predictions = [{"scenario": label, "metric": metric, "expected_sign": "+" if sign > 0 else "-",
+                    "difference": differences[label][metric],
+                    "outcome": prediction_outcome(differences[label][metric]["ci95"], sign)}
+                   for label, metric, sign in ABLATION_PREDICTIONS]
+    return check(
+        "Switching one component off, scenario minus baseline on paired seeds: without the crowd and without "
+        "herding, kurtosis and rho_5(|r|) fall; without fundamentalists the mean |log p - log V*| rises. "
+        "A prediction is confirmed when its whole 95% interval has the expected sign.",
+        {"differences": differences, "levels": levels, "predictions": predictions},
+        all(row["outcome"] == "confirmed" for row in predictions))
+
+
 def market_checks(runs, history_path):
     checks = {}
     baseline = runs["baseline"]
     seeds = sorted(baseline)
     target, _, _, _ = read_history(history_path, "calibration")
     spy = stylized_facts(target)
+    checks["ingredient_ablation"] = ablation_check(runs, seeds)
     facts = {name: mean_interval([baseline[seed]["facts"][name] for seed in seeds]) for name in spy}
     checks["stylized_facts"] = check(
         "The baseline market shows heavy tails (kurtosis > 3), no linear predictability (|rho_1(r)| < 0.2) and "

@@ -3,8 +3,7 @@
 The metric of a run is the annualized realized volatility over the post-burn-in returns
 H1 and H2 use the same 40 seeds, so every dealer book is compared on the same news, noise and crowd paths
 H3 uses two disjoint sets of 40 seeds
-The Holm correction at 5% covers the three primary p-values, Shapiro-Wilk, Wilcoxon and the sensitivity grid are
-diagnostics. Needs the ``analysis`` dependency group (SciPy)
+The Holm correction at 5% covers the three primary p-values, Shapiro-Wilk, Wilcoxon and the sensitivity grid are diagnostics
 """
 
 from concurrent.futures import ProcessPoolExecutor

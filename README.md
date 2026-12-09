@@ -30,7 +30,7 @@ Run all cells. The notebook downloads the archived SPY CSV to `data/local/spy.cs
 | `baseline.csv` | One run with seed 4200 and half of the dealers long. |
 | `pilot.json` | Paired starting-gap runs and results for three inventory unload fractions. |
 | `validation.json` | Out-of-sample comparison with 2023-2024. |
-| `checks.json` | The two reference experiments and the market checks. |
+| `checks.json` | The two reference experiments, the market checks and the ablation that switches one component off at a time. |
 | `hypotheses.json` | H1-H3 and the sensitivity grid. |
 
 The simulator uses NumPy and SciPy. The checks and hypothesis tests run simulations in parallel. The `notebook` group adds JupyterLab and Matplotlib.
@@ -71,7 +71,7 @@ build_database(Path("data/local/spy.csv"), spy_input_url, Path("data/calibration
 
 ## Use the simulator
 
-A run lasts 1,400 sessions, including 200 for burn-in. `simulate(parameters, seed=..., long_fraction=..., units_per_dealer=..., with_dealers=...)` yields one record per session. With a long fraction of `0.5`, 20 of the 40 dealers are long.
+A run lasts 1,400 sessions, including 200 for burn-in. `simulate(parameters, seed=..., long_fraction=..., units_per_dealer=..., with_dealers=...)` yields one record per session. With a long fraction of `0.5`, 20 of the 40 dealers are long. `crowd=False`, `fundamentalists=False` or `chartists=False` switches a taker group off, and `herding=0.0` keeps the crowd's orders without copying.
 
 ```python
 from dealer_gamma.market_model import load_parameters, simulate, write_csv
