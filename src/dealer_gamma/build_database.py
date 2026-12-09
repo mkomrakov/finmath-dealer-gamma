@@ -1,6 +1,7 @@
 """Build the SQLite database for the dealer gamma project"""
 
 from collections import deque
+from collections.abc import Sequence
 from contextlib import closing
 import csv
 from datetime import date, timedelta
@@ -11,6 +12,7 @@ from pathlib import Path
 import sqlite3
 from statistics import correlation, stdev
 from tempfile import TemporaryDirectory
+from typing import Literal, overload
 
 from . import PROJECT_ROOT
 from .db import build as queries
@@ -38,13 +40,28 @@ TRADING_DAYS_PER_YEAR = 252
 VOLATILITY_WINDOW = 20
 
 
-def read_series(path, date_column, value_column, *, allow_missing=False):
+@overload
+def read_series(path: Path, date_column: str, value_column: str, *,
+                allow_missing: Literal[False] = False) -> tuple[Sequence[tuple[date, float]], str]: ...
+
+
+@overload
+def read_series(path: Path, date_column: str, value_column: str, *,
+                allow_missing: bool) -> tuple[Sequence[tuple[date, float | None]], str]: ...
+
+
+def read_series(path: Path, date_column: str, value_column: str, *,
+                allow_missing: bool = False) -> tuple[Sequence[tuple[date, float | None]], str]:
+    """Return the dated values in the study period, sorted by date, and the file's SHA-256
+
+    Only with ``allow_missing`` can a value be ``None``.
+    """
     raw_csv = path.read_bytes()
     rows = csv.DictReader(io.StringIO(raw_csv.decode("utf-8-sig"), newline=""))
     if not {date_column, value_column}.issubset(rows.fieldnames or ()):
         raise ValueError(f"{path}: expected columns {date_column} and {value_column}.")
 
-    observations = {}
+    observations: dict[date, float | None] = {}
     for row in rows:
         try:
             day = date.fromisoformat(row[date_column])
@@ -76,7 +93,7 @@ def read_series(path, date_column, value_column, *, allow_missing=False):
 
 
 def spy_session_dates():
-    """Return all SPY trading dates in the study period, including early closes."""
+    """Return all SPY trading dates in the study period, including early closes"""
     start = date.fromisoformat(PERIODS[0][1])
     end = date.fromisoformat(PERIODS[-1][2])
     dates = (start + timedelta(days=offset) for offset in range((end - start).days + 1))

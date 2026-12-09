@@ -9,12 +9,13 @@ from decimal import Decimal
 from fractions import Fraction
 from contextlib import closing
 from dataclasses import replace
+from collections.abc import Sequence
 from itertools import product
 from pathlib import Path
 import sqlite3
 import random
 from statistics import mean, median, quantiles, stdev
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from .db import calibration as queries
 from .facts import stylized_facts
@@ -34,12 +35,14 @@ VALIDATION_SEEDS = tuple(range(2100, 2140))
 GAUSSIAN_SEEDS = tuple(range(9100, 9140))
 
 
-def read_history(path, period):
+def read_history(path: str | Path, period: str) -> tuple[list[float], dict[str, Any], float, dict[str, str]]:
+    """Return the period's log returns, its date range, its mean 3-month rate and the input file hashes"""
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         summary = queries.get_period_summary(db, period=period)
         if summary is None:
             raise ValueError(f"The database has no {period} period.")
-        returns = queries.list_period_returns(db, period=period)()
+        # The query skips missing returns; the filter only tells the type checker so.
+        returns = [value for value in queries.list_period_returns(db, period=period)() if value is not None]
         sources = {row.series: row.input_sha256 for row in queries.list_source_hashes(db)}
     if len(returns) != summary.return_observations:
         raise ValueError("Build the daily SQLite database before estimating the model.")
@@ -47,16 +50,16 @@ def read_history(path, period):
     return returns, period_range, summary.mean_treasury_3m_annual_rate, sources
 
 
-def return_statistics(returns):
+def return_statistics(returns: Sequence[float]) -> dict[str, float]:
     """The stylized facts and the annualized volatility"""
     return stylized_facts(returns)
 
 
-def simulated_returns(parameters, seed):
+def simulated_returns(parameters: Parameters, seed: int) -> list[float]:
     return [day.log_return for day in simulate(parameters, seed=seed) if day.step > BURN_IN]
 
 
-def simulated_statistics(parameters, seed, *, length=None):
+def simulated_statistics(parameters: Parameters, seed: int, *, length: int | None = None) -> dict[str, float]:
     """Return the statistics of the analysis returns of one baseline run, or of their first ``length`` returns"""
     try:
         return return_statistics(simulated_returns(parameters, seed)[:length])
@@ -64,7 +67,7 @@ def simulated_statistics(parameters, seed, *, length=None):
         raise ValueError(f"Seed {seed}: {exc}") from exc
 
 
-def neighbors(grid, value):
+def neighbors(grid: Sequence[float], value: float) -> list[float]:
     index = grid.index(value)
     adjacent = grid[max(0, index - 1):index + 2]
     return sorted({(point + value) / 2 for point in adjacent})
@@ -76,7 +79,9 @@ class Trial(TypedDict):
     seed_standard_deviation: dict[str, float]
 
 
-def fit_sample(returns, rate):
+def fit_sample(
+    returns: Sequence[float], rate: float,
+) -> tuple[Parameters, dict[str, float], dict[tuple[float, ...], Trial], tuple[float, ...]]:
     """Search the grids, then the midpoints next to the best coarse candidate
 
     Trials are keyed by (noise_flow_std, crowd_position)
@@ -95,7 +100,7 @@ def fit_sample(returns, rate):
     grids = [SEARCH_GRIDS[name] for name in names]
     trials: dict[tuple[float, ...], Trial] = {}
 
-    def evaluate(candidate):
+    def evaluate(candidate: tuple[float, ...]) -> None:
         values = dict(zip(names, candidate))
         parameters = replace(base, **values)
         try:
@@ -131,7 +136,7 @@ class MetricDiagnostics(TypedDict):
     gaussian_95_percent_interval: list[Decimal | Fraction | float]
     historical_in_gaussian_interval: bool
 
-def validation_diagnostics(returns, parameters):
+def validation_diagnostics(returns: Sequence[float], parameters: Parameters) -> dict[str, MetricDiagnostics]:
     """Where each statistic of the held-out returns falls among model runs and Gaussian samples of the same length
 
     Each model run is cut to ``len(returns)`` post-burn-in returns. The Gaussian samples share the mean and

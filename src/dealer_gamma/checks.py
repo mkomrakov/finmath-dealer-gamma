@@ -5,9 +5,12 @@ Some checks are expected to fail and say so: a symmetric crowd has no leverage e
 The ablation switches one component off at a time and reports how each fact changes
 """
 
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 import math
+from pathlib import Path
 from statistics import fmean, median, stdev
+from typing import Any, TypedDict
 
 import numpy as np
 from scipy.stats import beta, kurtosis
@@ -15,7 +18,7 @@ from scipy.stats import beta, kurtosis
 from . import reference_models as ref
 from .calibrate_model import read_history
 from .facts import kirman_alpha, stylized_facts
-from .market_model import BURN_IN, CLEARING_TOLERANCE, simulate
+from .market_model import BURN_IN, CLEARING_TOLERANCE, Parameters, simulate
 
 
 CHECK_SEEDS = tuple(range(6000, 6040))
@@ -29,10 +32,12 @@ REFERENCE_HERDING = {0.0: (3.0, 0.00, 0.0), 0.1: (4.0, 0.12, 0.53), 0.2: (5.2, 0
                    0.8: (10.8, 0.36, 0.88), 1.6: (22.9, 0.39, 0.94)}
 # Published reference values: median volatility with the dealer over without, by book size g
 REFERENCE_RATIOS = {0.1: 1.27, 0.2: 1.59, 0.3: 2.13, 0.4: 3.60, -0.2: 0.66, -0.4: 0.48, -0.8: 0.31}
-SCENARIOS = {"baseline": dict(long_fraction=0.5), "short": dict(long_fraction=0.0),
-             "long": dict(long_fraction=1.0), "no_dealers": dict(with_dealers=False),
-             "no_crowd": dict(crowd=False), "no_herding": dict(herding=0.0),
-             "no_fundamentalists": dict(fundamentalists=False), "no_chartists": dict(chartists=False)}
+# Keyword arguments of ``simulate`` for each scenario.
+SCENARIOS: dict[str, dict[str, Any]] = {"baseline": dict(long_fraction=0.5), "short": dict(long_fraction=0.0),
+                                        "long": dict(long_fraction=1.0), "no_dealers": dict(with_dealers=False),
+                                        "no_crowd": dict(crowd=False), "no_herding": dict(herding=0.0),
+                                        "no_fundamentalists": dict(fundamentalists=False),
+                                        "no_chartists": dict(chartists=False)}
 ABLATIONS = ("no_crowd", "no_herding", "no_fundamentalists", "no_chartists", "no_dealers")
 ABLATION_METRICS = ("kurtosis", "return_lag1_correlation", "abs_return_lag5_correlation", "leverage_correlation",
                     "annualized_volatility", "anchor")
@@ -44,26 +49,43 @@ ABLATION_PREDICTIONS = (
 )
 
 
-def mean_interval(values):
+class Interval(TypedDict):
+    mean: float
+    ci95: list[float]
+    n: int
+
+
+class Check(TypedDict):
+    statement: str
+    measured: Any
+    passed: bool
+    expected_to_pass: bool | None
+
+
+# What one run reports to the checks, by scenario label and then by seed
+Runs = dict[str, dict[int, dict[str, Any]]]
+
+
+def mean_interval(values: Sequence[float]) -> Interval:
     """Mean and normal-approximation 95% interval of the mean"""
     centre = fmean(values)
     half = 1.96 * stdev(values) / math.sqrt(len(values))
     return {"mean": centre, "ci95": [centre - half, centre + half], "n": len(values)}
 
 
-def check(statement, measured, passed, expected=True):
+def check(statement: str, measured: Any, passed: bool, expected: bool | None = True) -> Check:
     """One check, ``expected`` is the theoretical prediction, or ``None`` for a quantity that is only estimated"""
     return {"statement": statement, "measured": measured, "passed": passed, "expected_to_pass": expected}
 
 
-def beta_extreme_share(herding, cut=0.2):
+def beta_extreme_share(herding: float, cut: float = 0.2) -> float:
     """P(x < cut or x > 1 - cut) under Beta(alpha, alpha), the limit 0 when h = 0 and alpha is infinite"""
     alpha = kirman_alpha(ref.TRADERS, ref.SWITCHING, herding)
     return 0.0 if math.isinf(alpha) else 2 * float(beta.cdf(cut, alpha, alpha))
 
 
-def reference_checks():
-    checks = {}
+def reference_checks() -> dict[str, Check]:
+    checks: dict[str, Check] = {}
     herding = ref.herding_response(HERDINGS, seeds=range(6), days=1500)
     theory = {h: beta_extreme_share(h) for h in HERDINGS}
     rows = {str(h): {**herding[h], "reference_kurtosis": REFERENCE_HERDING[h][0],
@@ -99,8 +121,8 @@ def reference_checks():
     return checks
 
 
-def aggregation_kurtosis(returns):
-    """Compare unbiased Pearson kurtosis on the same complete 20-session blocks."""
+def aggregation_kurtosis(returns: Sequence[float]) -> dict[str, float]:
+    """Compare unbiased Pearson kurtosis on the same complete 20-session blocks"""
     daily = np.asarray(returns)
     daily = daily[:len(daily) // 20 * 20]
     monthly = daily.reshape(-1, 20).sum(axis=1)
@@ -108,7 +130,7 @@ def aggregation_kurtosis(returns):
             "twenty_session": float(kurtosis(monthly, fisher=False, bias=False))}
 
 
-def _run(job):
+def _run(job: tuple[Parameters, int, str]) -> tuple[str, int, dict[str, Any]]:
     """Simulate one scenario and return what the checks need, runs in a worker process"""
     parameters, seed, label = job
     history = list(simulate(parameters, seed=seed, **SCENARIOS[label]))
@@ -127,16 +149,16 @@ def _run(job):
     }
 
 
-def full_market_runs(parameters, seeds, workers=None):
+def full_market_runs(parameters: Parameters, seeds: Iterable[int], workers: int | None = None) -> Runs:
     jobs = [(parameters, seed, label) for seed in seeds for label in SCENARIOS]
-    results = {}
+    results: Runs = {}
     with ProcessPoolExecutor(max_workers=workers) as pool:
         for label, seed, result in pool.map(_run, jobs):
             results.setdefault(label, {})[seed] = result
     return results
 
 
-def prediction_outcome(interval, sign):
+def prediction_outcome(interval: Sequence[float], sign: int) -> str:
     """Confirmed if the whole interval has the expected sign, contradicted if it has the other, else undetermined"""
     low, high = interval
     if (low > 0 and sign > 0) or (high < 0 and sign < 0):
@@ -146,7 +168,7 @@ def prediction_outcome(interval, sign):
     return "undetermined"
 
 
-def ablation_check(runs, seeds):
+def ablation_check(runs: Runs, seeds: Sequence[int]) -> Check:
     """Paired differences, scenario minus baseline, on the same seeds and fitted parameters"""
     baseline = runs["baseline"]
     differences = {
@@ -169,8 +191,8 @@ def ablation_check(runs, seeds):
         all(row["outcome"] == "confirmed" for row in predictions))
 
 
-def market_checks(runs, history_path):
-    checks = {}
+def market_checks(runs: Runs, history_path: str | Path) -> dict[str, Check]:
+    checks: dict[str, Check] = {}
     baseline = runs["baseline"]
     seeds = sorted(baseline)
     target, _, _, _ = read_history(history_path, "calibration")
@@ -201,7 +223,7 @@ def market_checks(runs, history_path):
         "The upper 95% confidence limit for the mean correlation of a return with the next absolute return is negative.",
         leverage, leverage["ci95"][1] < 0, expected=False)
 
-    def volatility(label):
+    def volatility(label: str) -> dict[int, float]:
         return {seed: runs[label][seed]["facts"]["annualized_volatility"] for seed in seeds}
 
     short, long, none = volatility("short"), volatility("long"), volatility("no_dealers")

@@ -1,10 +1,12 @@
-"""Orders and quotes for the six groups in the market."""
+"""Orders and quotes for the six groups in the market"""
 
+from collections.abc import Sequence
 import math
 
 import numpy as np
 from scipy.special import ndtr
 
+from .exchange import Quotes
 from .pricing import TRADING_DAYS, leland_volatility
 
 
@@ -29,18 +31,19 @@ OFFSETS = MAKER_HALF_SPREAD + MAKER_TICK * np.arange(len(SIZES))
 DEPTH_BEFORE_LEVEL = np.r_[0.0, np.cumsum(SIZES[:-1])]
 
 
-def fundamental_order(value, price):
+def fundamental_order(value: float, price: float) -> float:
     return float(np.sum(FUNDAMENTALIST_WEIGHTS * (value - price)))
 
 
-def chartist_order(log_closes):
+def chartist_order(log_closes: Sequence[float]) -> float:
     """Sum the orders of the four equal groups of chartists."""
     moves = [log_closes[-1] - log_closes[-1 - horizon]
              for horizon in CHARTIST_LOOKBACKS if len(log_closes) > horizon]
     return CHARTIST_STRENGTH / len(CHARTIST_LOOKBACKS) * float(np.sign(moves).sum())
 
 
-def sentiment(optimists, rng, *, size=KIRMAN_COUNT, switching=SWITCHING, herding=HERDING, duration=1.0):
+def sentiment(optimists: int, rng: np.random.Generator, *, size: int = KIRMAN_COUNT, switching: float = SWITCHING,
+              herding: float = HERDING, duration: float = 1.0) -> int:
     """Advance the number of optimists with Gillespie's algorithm."""
     elapsed = 0.0
     while True:
@@ -53,7 +56,8 @@ def sentiment(optimists, rng, *, size=KIRMAN_COUNT, switching=SWITCHING, herding
         optimists += 1 if rng.random() * rate < up else -1
 
 
-def dealers(long_fraction, units_per_dealer, term, count=DEALER_COUNT):
+def dealers(long_fraction: float, units_per_dealer: float, term: int,
+            count: int = DEALER_COUNT) -> tuple[np.ndarray, np.ndarray]:
     """Spread long positions across the same expiry schedule at each fraction."""
     if not 0 <= long_fraction <= 1 or not math.isfinite(units_per_dealer) or units_per_dealer <= 0:
         raise ValueError("Use a long fraction from 0 to 1 and positive finite units per dealer.")
@@ -65,7 +69,8 @@ def dealers(long_fraction, units_per_dealer, term, count=DEALER_COUNT):
     return np.where(is_long, units_per_dealer, -units_per_dealer), term - index * term // count
 
 
-def hedge_terms(log_strikes, days_left, units, volatility, rate, trade_cost, floor):
+def hedge_terms(log_strikes: np.ndarray, days_left: np.ndarray, units: np.ndarray, volatility: float, rate: float,
+                trade_cost: float, floor: float) -> tuple[np.ndarray, np.ndarray]:
     """Return the offset and inverse scale for Black-Scholes d1 in log prices."""
     years = days_left / TRADING_DAYS
     long_vol = leland_volatility(volatility, True, trade_cost, floor)
@@ -74,12 +79,12 @@ def hedge_terms(log_strikes, days_left, units, volatility, rate, trade_cost, flo
     return (rate + sigma**2 / 2) * years - log_strikes, 1 / (sigma * np.sqrt(years))
 
 
-def hedge_position(log_price, units, offset, inverse_scale):
+def hedge_position(log_price: float, units: np.ndarray, offset: np.ndarray, inverse_scale: np.ndarray) -> np.ndarray:
     """Return the target stock position of each dealer."""
     return -units * ndtr((log_price + offset) * inverse_scale)
 
 
-def maker_quotes(price, inventory):
+def maker_quotes(price: float, inventory: np.ndarray) -> Quotes:
     """Return bid and ask matrices of prices and sizes, with one row per maker."""
     cap = MAX_SKEW_SHARE * MAKER_HALF_SPREAD
     center = price - np.clip(MAKER_SKEW * inventory, -cap, cap)

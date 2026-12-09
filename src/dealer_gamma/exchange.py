@@ -9,6 +9,11 @@ import numpy as np
 
 GRID_STEP = 1e-3
 
+QuoteSide = tuple[np.ndarray, np.ndarray]
+"""Price and size matrices with one row per maker and one column per level."""
+Quotes = tuple[QuoteSide, QuoteSide]
+"""Bid side, then ask side."""
+
 
 @dataclass(frozen=True, slots=True)
 class BookSide:
@@ -18,7 +23,7 @@ class BookSide:
     depth: np.ndarray
     log_prices: np.ndarray
 
-    def log_price(self, volume):
+    def log_price(self, volume: float) -> float:
         return float(np.interp(volume, self.depth, self.log_prices))
 
 
@@ -31,7 +36,7 @@ class Book:
     max_slope: float
     max_log_move: float
 
-    def log_price(self, order):
+    def log_price(self, order: float) -> float:
         """Interpolate the marginal log price and apply impact beyond the last quote."""
         side = self.asks if order >= 0 else self.bids
         volume = abs(order)
@@ -41,7 +46,7 @@ class Book:
         return side.log_price(volume)
 
 
-def _book_side(prices, sizes, descending, start):
+def _book_side(prices: np.ndarray, sizes: np.ndarray, descending: bool, start: float) -> BookSide:
     levels_per_maker = prices.shape[1]
     prices, sizes = prices.ravel(), sizes.ravel()
     valid = np.flatnonzero((prices > 0) & (sizes > 0))
@@ -56,14 +61,15 @@ def _book_side(prices, sizes, descending, start):
     return BookSide(prices, sizes, order // levels_per_maker, depth, log_prices)
 
 
-def book_levels(quotes, start, impact):
+def book_levels(quotes: Quotes, start: float, impact: float) -> Book:
     """Keep price and maker priority and merge equal prices into one interpolation node."""
-    bids = _book_side(*quotes[0], True, start)
-    asks = _book_side(*quotes[1], False, start)
+    (bid_prices, bid_sizes), (ask_prices, ask_sizes) = quotes
+    bids = _book_side(bid_prices, bid_sizes, True, start)
+    asks = _book_side(ask_prices, ask_sizes, False, start)
     max_slope = max(impact, *(float(np.max(np.abs(np.diff(side.log_prices)) / np.diff(side.depth), initial=0))
                               for side in (bids, asks)))
     max_log_move = max(abs(float(bids.log_prices[-1]) - start), abs(float(asks.log_prices[-1]) - start))
-    return Book(bids, asks, quotes[0][0].shape[0], impact, max_slope, max_log_move)
+    return Book(bids, asks, bid_prices.shape[0], impact, max_slope, max_log_move)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +81,7 @@ class Execution:
     vwap: float | None
 
 
-def walk(order, book):
+def walk(order: float, book: Book) -> Execution:
     """Fill quotes in order and price the executed depth and residual separately."""
     side = book.asks if order >= 0 else book.bids
     sign = -1 if order >= 0 else 1

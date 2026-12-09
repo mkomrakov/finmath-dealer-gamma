@@ -1,5 +1,6 @@
 """Stylized facts of returns and the Kirman exponent alpha"""
 
+from collections.abc import Sequence
 import math
 from statistics import StatisticsError, correlation, fmean, stdev
 
@@ -9,7 +10,7 @@ from .pricing import TRADING_DAYS
 FACT_LAGS = (1, 5, 20)
 
 
-def autocorrelation(values, lag):
+def autocorrelation(values: Sequence[float], lag: int) -> float:
     """Pearson correlation of (x[t], x[t+lag]), the estimator of the stylized facts"""
     if lag < 1 or len(values) <= lag + 1:
         raise ValueError("Use a positive lag shorter than the sample minus one.")
@@ -19,7 +20,7 @@ def autocorrelation(values, lag):
         raise ValueError("The series is constant, so its autocorrelation is undefined.") from exc
 
 
-def stylized_facts(returns):
+def stylized_facts(returns: Sequence[float]) -> dict[str, float]:
     """Return the four stylized facts and the annualized volatility of daily log returns
 
     ``kurtosis`` is m4 / m2^2 (3 for a Gaussian), ``excess_kurtosis`` subtracts 3
@@ -51,7 +52,7 @@ def stylized_facts(returns):
     return facts
 
 
-def kirman_alpha(traders, switching, herding):
+def kirman_alpha(traders: int, switching: float, herding: float) -> float:
     """Return alpha = N eps / h, the exponent of the stationary Beta(alpha, alpha) law of the optimist share"""
     if herding <= 0:
         return math.inf

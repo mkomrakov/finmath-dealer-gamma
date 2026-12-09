@@ -1,6 +1,7 @@
 """Simulate sessions with a standing order book and Leland option dealers."""
 
 from collections import deque
+from collections.abc import Iterable, Iterator, Sequence
 import csv
 from dataclasses import dataclass, field, fields
 import json
@@ -14,7 +15,7 @@ from .agents import (
     CHARTIST_LOOKBACKS, HERDING, KIRMAN_COUNT, MARKET_MAKER_COUNT, SWITCHING, chartist_order, dealers,
     fundamental_order, hedge_position, hedge_terms, maker_quotes, sentiment,
 )
-from .exchange import GRID_STEP, book_levels, solve_clearing, walk
+from .exchange import GRID_STEP, Book, Clearing, book_levels, solve_clearing, walk
 from .facts import kirman_alpha
 from .pricing import TRADING_DAYS, normal_pdf
 
@@ -46,7 +47,7 @@ class Parameters:
     initial_volatility_annual: float
     initial_gap: float = 0.0
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not all(math.isfinite(getattr(self, item.name)) for item in fields(self)):
             raise ValueError("Use finite model parameters.")
         if self.fundamental_news_std_daily < 0 or self.initial_volatility_annual <= 0:
@@ -61,7 +62,7 @@ class MarketStep:
     price: float
     log_return: float
     volatility: float
-    optimist_share: float | None
+    optimist_share: float
     fundamental_value: float
     net_order: float
     book_volume: float
@@ -79,8 +80,8 @@ MARKET_COLUMNS = tuple(item.name for item in fields(MarketStep) if item.name != 
 TAKER_GROUPS = ("fundamental", "chartist", "noise", "crowd")
 
 
-def taker_orders(value, price, log_closes, noise_order, crowd_order, *, crowd=True, fundamentalists=True,
-                 chartists=True):
+def taker_orders(value: float, price: float, log_closes: Sequence[float], noise_order: float, crowd_order: float, *,
+                 crowd: bool = True, fundamentalists: bool = True, chartists: bool = True) -> dict[str, float]:
     """Return each taker group's order before clearing. A group that is switched off sends zero."""
     return {
         "fundamental": fundamental_order(value, price) if fundamentalists else 0.0,
@@ -90,45 +91,113 @@ def taker_orders(value, price, log_closes, noise_order, crowd_order, *, crowd=Tr
     }
 
 
-def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_dealers=True,
-             steps=TOTAL_STEPS, maker_unload=MAKER_UNLOAD, crowd=True, fundamentalists=True, chartists=True,
-             herding=HERDING):
+@dataclass(slots=True)
+class DealerDesk:
+    """Option dealers who delta-hedge calls with Leland volatility and roll each expired call at the money."""
+
+    units: np.ndarray
+    days_left: np.ndarray
+    log_strikes: np.ndarray
+    shares: np.ndarray
+    offset: np.ndarray
+    inverse_scale: np.ndarray
+
+    @classmethod
+    def open(cls, long_fraction: float, units_per_dealer: float, log_spot: float) -> "DealerDesk":
+        units, days_left = dealers(long_fraction, units_per_dealer, OPTION_TERM)
+        zeros = np.zeros(len(units))
+        return cls(units, days_left, np.full(len(units), log_spot), zeros, zeros, zeros)
+
+    def clear(self, fixed: float, book: Book, log_spot: float, volatility: float, rate: float) -> tuple[Clearing, float]:
+        """Roll expired calls, solve for the log price at which the hedges clear, and move the hedges there.
+
+        Return the solution and the net order sent to the book: ``fixed`` plus the change in hedge positions.
+        """
+        expired = self.days_left == 0
+        self.log_strikes[expired] = log_spot
+        self.days_left[expired] = OPTION_TERM
+        units = self.units
+        offset, inverse_scale = hedge_terms(self.log_strikes, self.days_left, units, volatility, rate, TRADE_COST,
+                                            VOLATILITY_FLOOR)
+        fixed_less_shares = fixed - float(self.shares.sum())
+
+        def excess(log_price: float) -> float:
+            target = hedge_position(log_price, units, offset, inverse_scale)
+            return log_price - book.log_price(fixed_less_shares + float(target.sum()))
+
+        max_order = abs(fixed) + float(np.abs(units).sum()) + float(np.abs(self.shares).sum())
+        bound = book.max_log_move + IMPACT * max_order + GRID_STEP
+        certified = book.max_slope * NORMAL_PEAK * float(np.maximum(-units, 0) @ inverse_scale) < 1
+        solution = solve_clearing(excess, log_spot, bound, certified=certified)
+        self.offset, self.inverse_scale = offset, inverse_scale
+        self.shares = hedge_position(solution.log_price, units, offset, inverse_scale)
+        return solution, fixed_less_shares + float(self.shares.sum())
+
+    def settle(self, solution: Clearing, log_price: float, price: float) -> tuple[float, float]:
+        """Check that the execution landed on the clearing price, then age the calls by one session.
+
+        Return the clearing residual in logs and the dealers' net gamma at the session price.
+        """
+        residual = log_price - solution.log_price
+        if abs(residual) > CLEARING_TOLERANCE:
+            raise ArithmeticError(f"Execution misses the clearing price by {residual:.3g} in logs.")
+        d1 = (log_price + self.offset) * self.inverse_scale
+        gamma = NORMAL_PEAK * float((self.units * self.inverse_scale) @ np.exp(-0.5 * d1**2)) / price
+        self.days_left -= 1
+        return residual, gamma
+
+
+def initial_optimists(rng: np.random.Generator, herding: float) -> int:
+    """Draw the starting optimist count from the stationary law of the crowd: Beta-binomial, or Binomial(N, 1/2)
+    when there is no herding."""
+    alpha = kirman_alpha(KIRMAN_COUNT, SWITCHING, herding)
+    if math.isinf(alpha):
+        return rng.binomial(KIRMAN_COUNT, 0.5)
+    return round(KIRMAN_COUNT * rng.beta(alpha, alpha))
+
+
+def unload_makers(inventory: np.ndarray, fills: np.ndarray, fraction: float) -> float:
+    """Book the session's fills into maker ``inventory`` in place, then sell back ``fraction`` of it.
+
+    Return the total unload order.
+    """
+    inventory += fills
+    unwind = -fraction * inventory
+    inventory += unwind
+    return float(unwind.sum())
+
+
+def realized_volatility(returns: Sequence[float]) -> float:
+    """Annualized sample standard deviation of daily log returns."""
+    mean = math.fsum(returns) / len(returns)
+    variance = math.fsum((r - mean)**2 for r in returns) / (len(returns) - 1)
+    return math.sqrt(TRADING_DAYS * variance)
+
+
+def simulate(parameters: Parameters, *, seed: int, long_fraction: float = 0.5, units_per_dealer: float = 1.0,
+             with_dealers: bool = True, steps: int = TOTAL_STEPS, maker_unload: float = MAKER_UNLOAD,
+             crowd: bool = True, fundamentalists: bool = True, chartists: bool = True,
+             herding: float = HERDING) -> Iterator[MarketStep]:
     """Yield one record per session. Paired runs share the news, noise and crowd paths.
 
     ``crowd``, ``fundamentalists`` and ``chartists`` switch a taker group off: it sends no orders, while the random
     streams advance as before. ``herding=0`` removes copying but keeps the crowd's orders. Its count then starts from
     Binomial(N, 1/2), the stationary law of independent switching, so its sentiment path differs from the baseline.
     """
-    if steps < 1:
-        raise ValueError("Use a positive step count.")
-    if not 0 <= maker_unload <= 1:
-        raise ValueError("Use a maker unload fraction from 0 to 1.")
-    if herding < 0:
-        raise ValueError("Use a nonnegative herding rate.")
+    if steps < 1 or not 0 <= maker_unload <= 1 or herding < 0:
+        raise ValueError("Use a positive step count, a maker unload fraction from 0 to 1 and nonnegative herding.")
     news, noise, crowd_stream = (np.random.default_rng([seed, stream]) for stream in range(3))
-    alpha = kirman_alpha(KIRMAN_COUNT, SWITCHING, herding)
-    if math.isinf(alpha):
-        optimists = int(crowd_stream.binomial(KIRMAN_COUNT, 0.5))
-    else:
-        optimists = round(KIRMAN_COUNT * crowd_stream.beta(alpha, alpha))
-    taker_shares = dict.fromkeys(TAKER_GROUPS, 0.0)
+    optimists = initial_optimists(crowd_stream, herding)
     switches = dict(crowd=crowd, fundamentalists=fundamentalists, chartists=chartists)
+    taker_shares = dict.fromkeys(TAKER_GROUPS, 0.0)
     maker_inventory = np.zeros(MARKET_MAKER_COUNT)
     clearing_shares = 0.0
-
-    price = INITIAL_SPOT
-    start = math.log(price)
+    price, start = INITIAL_SPOT, math.log(INITIAL_SPOT)
     log_value = start + parameters.initial_gap
     volatility = parameters.initial_volatility_annual
-    returns = deque(maxlen=VOLATILITY_WINDOW)
+    returns: deque[float] = deque(maxlen=VOLATILITY_WINDOW)
     closes = deque([start], maxlen=max(CHARTIST_LOOKBACKS) + 1)
-
-    if with_dealers:
-        units, days_left = dealers(long_fraction, units_per_dealer, OPTION_TERM)
-        log_strikes = np.full(len(units), start)
-        dealer_shares = np.zeros(len(units))
-        short_units = np.maximum(-units, 0)
-        gross_units = float(np.abs(units).sum())
+    desk = DealerDesk.open(long_fraction, units_per_dealer, start) if with_dealers else None
 
     for step in range(1, steps + 1):
         log_value += parameters.fundamental_drift_daily + parameters.fundamental_news_std_daily * news.standard_normal()
@@ -136,45 +205,20 @@ def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_
         crowd_target = parameters.crowd_position * (2 * optimists - KIRMAN_COUNT)
         orders = taker_orders(value, price, closes, noise.normal(0.0, parameters.noise_flow_std),
                               crowd_target - taker_shares["crowd"], **switches)
-        fixed = math.fsum(orders.values())
+        net = math.fsum(orders.values())
         book = book_levels(maker_quotes(price, maker_inventory), start, IMPACT)
-        net, solution, residual, gamma = fixed, None, None, 0.0
-
-        if with_dealers:
-            expired = days_left == 0
-            log_strikes[expired] = start
-            days_left[expired] = OPTION_TERM
-            offset, inverse_scale = hedge_terms(log_strikes, days_left, units, volatility,
-                                                 parameters.risk_free_rate_annual, TRADE_COST, VOLATILITY_FLOOR)
-            fixed_less_shares = fixed - float(dealer_shares.sum())
-
-            def excess(log_price):
-                target = hedge_position(log_price, units, offset, inverse_scale)
-                return log_price - book.log_price(fixed_less_shares + float(target.sum()))
-
-            max_order = abs(fixed) + gross_units + float(np.abs(dealer_shares).sum())
-            bound = book.max_log_move + IMPACT * max_order + GRID_STEP
-            certified = book.max_slope * NORMAL_PEAK * float(short_units @ inverse_scale) < 1
-            solution = solve_clearing(excess, start, bound, certified=certified)
-            dealer_shares = hedge_position(solution.log_price, units, offset, inverse_scale)
-            net = fixed_less_shares + float(dealer_shares.sum())
+        solution, residual, gamma = None, None, 0.0
+        if desk is not None:
+            solution, net = desk.clear(net, book, start, volatility, parameters.risk_free_rate_annual)
 
         execution = walk(net, book)
         session_price = math.exp(execution.log_price)
-        if solution is not None:
-            residual = execution.log_price - solution.log_price
-            if abs(residual) > CLEARING_TOLERANCE:
-                raise ArithmeticError(f"Session {step}: execution misses the clearing price by {residual:.3g} in logs.")
-            d1 = (execution.log_price + offset) * inverse_scale
-            gamma = NORMAL_PEAK * float((units * inverse_scale) @ np.exp(-0.5 * d1**2)) / session_price
-            days_left -= 1
+        if desk is not None and solution is not None:
+            residual, gamma = desk.settle(solution, execution.log_price, session_price)
 
         for name, order in orders.items():
             taker_shares[name] += order
-        maker_inventory += execution.maker_fills
-        unwind = -maker_unload * maker_inventory
-        maker_inventory += unwind
-        unload_order = float(unwind.sum())
+        unload_order = unload_makers(maker_inventory, execution.maker_fills, maker_unload)
         clearing_shares -= execution.residual + unload_order
 
         log_close = execution.log_price + IMPACT * unload_order
@@ -183,15 +227,11 @@ def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_
         closes.append(log_close)
         returns.append(log_return)
         if len(returns) == VOLATILITY_WINDOW:
-            mean = math.fsum(returns) / VOLATILITY_WINDOW
-            variance = math.fsum((r - mean)**2 for r in returns) / (VOLATILITY_WINDOW - 1)
-            volatility = math.sqrt(TRADING_DAYS * variance)
-
+            volatility = realized_volatility(returns)
         optimists = sentiment(optimists, crowd_stream, herding=herding)
-        shares = taker_shares.copy()
-        if with_dealers:
-            shares["dealer"] = float(dealer_shares.sum())
-        shares["maker"] = float(maker_inventory.sum())
+
+        dealer_shares = {} if desk is None else {"dealer": float(desk.shares.sum())}
+        shares = {**taker_shares, **dealer_shares, "maker": float(maker_inventory.sum())}
         yield MarketStep(
             step=step, price=price, log_return=log_return, volatility=volatility, optimist_share=optimists / KIRMAN_COUNT,
             fundamental_value=value, net_order=net, book_volume=execution.book_volume,
@@ -201,7 +241,7 @@ def simulate(parameters, *, seed, long_fraction=0.5, units_per_dealer=1.0, with_
         )
 
 
-def write_csv(history, path):
+def write_csv(history: Iterable[MarketStep], path: str | Path) -> int:
     """Write market records to a CSV file and return the number of rows
 
     Columns are the market fields, then ``<group>_shares`` for each agent group and ``in_analysis``
@@ -222,6 +262,6 @@ def write_csv(history, path):
     return rows
 
 
-def load_parameters(path=PARAMETERS_PATH):
+def load_parameters(path: str | Path = PARAMETERS_PATH) -> Parameters:
     values = json.loads(Path(path).read_text(encoding="utf-8"))["parameters"]
     return Parameters(**values)

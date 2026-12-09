@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import tempfile
+from typing import Any
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +15,7 @@ import numpy as np
 from dealer_gamma import market_model
 from dealer_gamma.agents import chartist_order, dealers, fundamental_order, hedge_position, hedge_terms, sentiment
 from dealer_gamma.market_model import (
-    BURN_IN, IMPACT, MARKET_COLUMNS, OPTION_TERM, TRADE_COST, VOLATILITY_FLOOR, Parameters,
+    BURN_IN, IMPACT, MARKET_COLUMNS, OPTION_TERM, TRADE_COST, VOLATILITY_FLOOR, MarketStep, Parameters,
     load_parameters, simulate, write_csv,
 )
 from dealer_gamma.pricing import european_call, leland_number, leland_volatility
@@ -24,8 +25,14 @@ PARAMETERS = Parameters(fundamental_news_std_daily=0.0059, noise_flow_std=4.0, c
                         fundamental_drift_daily=0.0003, risk_free_rate_annual=0.02, initial_volatility_annual=0.2)
 
 
-def run(steps=60, seed=3, parameters=PARAMETERS, **kwargs):
+def run(steps: int = 60, seed: int = 3, parameters: Parameters = PARAMETERS, **kwargs) -> list[MarketStep]:
     return list(simulate(parameters, seed=seed, steps=steps, **kwargs))
+
+
+def residual(record: MarketStep) -> float:
+    """Return the clearing residual of a session with dealers."""
+    assert record.clearing_residual is not None, "a session with dealers records its clearing residual"
+    return record.clearing_residual
 
 
 class PricingTests(unittest.TestCase):
@@ -110,14 +117,16 @@ class AgentTests(unittest.TestCase):
 
 class MarketTests(unittest.TestCase):
     def test_positions_sum_to_zero_with_the_clearing_account(self):
-        for kwargs in (dict(), dict(long_fraction=0.0, units_per_dealer=4.0), dict(with_dealers=False)):
+        cases: tuple[dict[str, Any], ...] = (dict(), dict(long_fraction=0.0, units_per_dealer=4.0),
+                                             dict(with_dealers=False))
+        for kwargs in cases:
             for record in run(**kwargs):
                 total = math.fsum([*record.shares.values(), record.clearing_shares])
                 self.assertAlmostEqual(total, 0.0, places=9)
 
     def test_the_executed_price_solves_the_fixed_point(self):
         for record in run(long_fraction=0.0, units_per_dealer=2.0):
-            self.assertLess(abs(record.clearing_residual), 1e-9)
+            self.assertLess(abs(residual(record)), 1e-9)
             self.assertIsNotNone(record.clearing_certified)
 
     def test_a_steep_first_book_segment_can_prevent_certification(self):
@@ -128,7 +137,7 @@ class MarketTests(unittest.TestCase):
         with patch.object(market_model, "maker_quotes", side_effect=steep_quotes):
             record = run(steps=1, long_fraction=0.0)[0]
         self.assertFalse(record.clearing_certified)
-        self.assertLess(abs(record.clearing_residual), 1e-9)
+        self.assertLess(abs(residual(record)), 1e-9)
 
     def test_makers_unload_half_their_positions_and_move_the_close(self):
         original_walk, original_quote = market_model.walk, market_model.maker_quotes
@@ -213,7 +222,8 @@ class AblationTests(unittest.TestCase):
         baseline = run(steps=80)
         for group, switch in self.SWITCHES.items():
             with self.subTest(group=group):
-                history = run(steps=80, **{switch: False})
+                switched_off: dict[str, Any] = {switch: False}
+                history = run(steps=80, **switched_off)
                 self.assertTrue(all(record.shares[group] == 0.0 for record in history))
                 self.assertTrue(any(record.shares[group] != 0.0 for record in baseline))
                 for record, base in zip(history, baseline):

@@ -6,17 +6,23 @@ import unittest
 import numpy as np
 
 from dealer_gamma.agents import MARKET_MAKER_COUNT, SIZES, maker_quotes
-from dealer_gamma.exchange import book_levels, solve_clearing, walk
+from dealer_gamma.exchange import Book, Execution, book_levels, solve_clearing, walk
 
 
 IMPACT = 0.001
 START = math.log(100.0)
 
 
-def book(*levels):
+def book(*levels: tuple[float, float]) -> Book:
     """Build one quote per maker, with bids mirrored around 100."""
     asks, sizes = np.asarray(levels, dtype=float).reshape(-1, 2).T
     return book_levels(((200.0 - asks[:, None], sizes[:, None]), (asks[:, None], sizes[:, None])), START, IMPACT)
+
+
+def vwap(fill: Execution) -> float:
+    """Return the average fill price of an order that met the book."""
+    assert fill.vwap is not None, "an order that meets the book has an average price"
+    return fill.vwap
 
 
 class BookTests(unittest.TestCase):
@@ -35,7 +41,7 @@ class BookTests(unittest.TestCase):
         ladder = book((101.0, 0.1), (102.0, 0.0), (0.0, 0.2), (-10.0, 1.0))
         self.assertAlmostEqual(ladder.log_price(0.1), math.log(101.0))
         self.assertEqual(len(ladder.asks.depth), 2)
-        self.assertAlmostEqual(walk(0.1, ladder).vwap, 101.0)
+        self.assertAlmostEqual(vwap(walk(0.1, ladder)), 101.0)
 
     def test_vwap_excludes_the_clearing_account_residual(self):
         ladder = book((100.03, 0.1), (100.05, 0.2))
@@ -45,7 +51,7 @@ class BookTests(unittest.TestCase):
             self.assertAlmostEqual(fill.residual, sign)
             self.assertEqual(fill.residual, order + math.fsum(fill.maker_fills))
             self.assertAlmostEqual(fill.book_volume, 0.3)
-            self.assertAlmostEqual(fill.vwap, 100 + sign * (0.03 + 2 * 0.05) / 3)
+            self.assertAlmostEqual(vwap(fill), 100 + sign * (0.03 + 2 * 0.05) / 3)
             self.assertAlmostEqual(fill.log_price, math.log(100 + sign * 0.05) + IMPACT * sign)
             self.assertLess(abs(fill.log_price - ladder.log_price(order)), 1e-9)
         self.assertIsNone(walk(0, ladder).vwap)
@@ -65,7 +71,7 @@ class BookTests(unittest.TestCase):
         ladder = book_levels(quotes, START, IMPACT)
         self.assertAlmostEqual(ladder.log_price(0.4), START + IMPACT * 0.4)
         self.assertIsNone(walk(0.4, ladder).vwap)
-        self.assertAlmostEqual(walk(-0.1, ladder).vwap, 99.0)
+        self.assertAlmostEqual(vwap(walk(-0.1, ladder)), 99.0)
 
     def test_the_first_segment_starts_at_zero_and_the_curve_is_monotone(self):
         ladder = book((100.03, 0.1), (100.05, 0.1))
